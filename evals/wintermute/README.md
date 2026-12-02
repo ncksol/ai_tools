@@ -370,9 +370,13 @@ and reject jobs repeat the pin's proof. A failed recheck ends that job with the
 code in its summary: a run job's record then says `host_error` (trials) or
 `check_failed` (check), and the report and reject jobs post nothing.
 
-A PR head used as the pin must not move, by a push or a merge, until the report
-job ends. Otherwise the report job's recheck answers `pin_not_allowed`, and
-nothing is posted or committed for the trials that already ran. A pin on `main`
+The report job's recheck refuses the pin only when it is neither on `main` nor
+the head of an open PR from `ncksol/ai_tools`. With a PR head as the pin, that
+happens when a push moves the PR on, or the PR closes, before the report job
+ends, unless a merge put the pinned commit itself into `main`'s history (a merge
+commit does; a squash or rebase merge doesn't). The recheck then answers
+`pin_not_allowed`, and nothing is posted or committed for the trials that
+already ran. So keep such a PR still until the report job ends. A pin on `main`
 isn't affected.
 
 ### The run job
@@ -464,8 +468,8 @@ image, and the plumbing run needs the network and the oracles. The checks are:
   64 MiB it keeps. It passes only if the fill reported finishing the tmpfs and
   shm fills and then allocating memory before the kill, the total it reached is
   within 512 MiB below the `--memory` cap and not above it (so a container with
-  a lower cap, or no cap, fails), the host had no OOM kill, and it stayed
-  responsive;
+  no cap, or one killed well below the cap, fails; a cap less than 512 MiB lower
+  can still pass), the host had no OOM kill, and it stayed responsive;
 - `markers`: `scripts/marker-check.mjs` plants synthetic markers in the staged
   hidden files, the oracle results and Docker's environment. It plants a control
   marker in `/input`, then scans a trial container started with `run-host`'s own
