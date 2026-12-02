@@ -263,6 +263,15 @@ PAT with no repository permission, fixed trusted task/plugin inputs and
 fail-closed export scans.
 Host paths, hidden tests and retained baselines are not mounted into trials.
 
+## eval-run
+
+Scored runs use `.github/workflows/eval-run.yml`, a reusable workflow that only
+the private holdout's caller workflow starts (template: `holdout-caller.yml`).
+This section is being written in the step 3 PR of #163.
+
+<!-- report-section:start -->
+<!-- report-section:end -->
+
 ## Result storage and retention
 
 Each scanned trial is atomically saved outside the checkout, under
