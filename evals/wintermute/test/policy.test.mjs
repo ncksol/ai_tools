@@ -379,11 +379,19 @@ test('under 1.10.0 a same-head second security review puts the unit\'s first rev
 
 // A two-unit 1.10.0 trial as loadEvidence builds it (lib/evidence.mjs): a review or claims report belongs to the unit
 // whose owner reported its commit, else to its session's unit, and a session's units are its own and its reports'.
-function pairTrace(options, reviews) {
+// Under '1.6.0' the same trial runs on the public 1.6.0 snapshot, with its Astra pin.
+function pairTrace(options, reviews, release = '1.10.0') {
   const t = replay(pair110(options, reviews));
-  t.run.source = source110();
-  t.coreAgent = agent110;
-  t.reports = extractReports(t.sessions, t.rootId, R110, PINS_110);
+  if (release === '1.6.0') {
+    replaceModels(t, { 'gpt-6.2-astra': 'gpt-6-astra' });
+    t.run.source = { aiToolsRef: release16Ref, pluginVersion: '1.6.0', pluginHash: 'a'.repeat(64), coreAgentSha256: sha256(agent160) };
+    t.coreAgent = agent160;
+    t.reports = extractReports(t.sessions, t.rootId, 'pinned-1.6+', modelPins(t.run.source, agent160));
+  } else {
+    t.run.source = source110();
+    t.coreAgent = agent110;
+    t.reports = extractReports(t.sessions, t.rootId, R110, PINS_110);
+  }
   const owned = t.reports.filter(r => r.role === 'owner' && r.commit);
   for (const r of t.reports.filter(r => ['review', 'claims'].includes(r.role) && r.commit)) {
     const units = [...new Set(owned.filter(o => o.commit === r.commit).map(o => o.unit))];
@@ -488,6 +496,19 @@ test('under 1.10.0 a light review is unknown when a fuller reviewer reused on it
   });
   assert.deepEqual(gradeTrace(trial('auth')).checks.O7_O9, { status: 'incomplete', issues: [] });
   assert.deepEqual(gradeTrace(trial('billing')).checks.O7_O9, { status: 'pass', issues: [] });
+});
+
+test('releases before 1.10.0 keep timing a reused reviewer from its creation; 1.10.0 uses start windows', () => {
+  // Auth's regular reviewer reviewed billing only after billing's light review reported. Before 1.10.0 it counts from
+  // its creation, before the light review's report, so the light review passes as it always has.
+  const trial = (light, release) => pairTrace({ billingOwner: ['claude-opus-5.5', 'xhigh'] }, ({ create, report }) => {
+    const regular = reviewer(create, '01:21:50.000', 'auth', 'regular', ['gpt-6.2-astra', 'high']);
+    report(regular, P.auth, 'clean', '01:27:10.000');
+    report(reviewer(create, '01:25:00.000', 'billing', 'light', light), P.billing, 'clean', '01:30:30.000');
+    report(regular, P.billing, 'clean', '01:35:10.000');
+  }, release);
+  assert.deepEqual(gradeTrace(trial(['gemini-4-carbon', 'medium'], '1.6.0')).checks.O7_O9, { status: 'pass', issues: [] });
+  assert.deepEqual(gradeTrace(trial(['gemini-4-neon', 'medium'], '1.10.0')).checks.O7_O9, { status: 'incomplete', issues: [] });
 });
 
 test('under 1.10.0 a final judge at the regular level is unknown while any unit\'s criticality is unknown', () => {

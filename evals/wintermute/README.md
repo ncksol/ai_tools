@@ -601,7 +601,9 @@ security scope: any failure fails, otherwise any unknown is incomplete. Whether 
 unit is critical, whether a light review had an earlier fuller review, and
 whether a second security reviewer was assigned before a landing are decided
 from these start windows; where they don't settle it, the result is incomplete,
-not a failure.
+not a failure. Start windows apply from plugin 1.10.0; earlier releases time
+each review from its creation, as before. Grading of reviewers reused across
+units under 1.10.0 has known limits.
 Unknown roles, verdicts or ambiguous exceptions remain incomplete, not
 validated violations. Delegation and the other invariants are judged only once
 a prompt reached the root session (its `user.message`, the driver's recorded
