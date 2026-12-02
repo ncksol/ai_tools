@@ -252,24 +252,28 @@ export function tierOK(s, anyCritical, ownerModels, rules = 'family', pins) {
   if (s.role === 'fact-check') return matches(v110 ? [['sol', 'high'], ['astra', 'xhigh'], ['carbon', 'medium']]
     : [['sol', rules === PINNED_1_6 ? 'high' : 'high/xhigh'], ['astra', 'xhigh'], ['argon', 'high']]);
   if (s.role === 'review') {
-    const level = s.reviewLevel;
+    // Core@7463f1f6:350: a critical or regular review of security, authentication or secrets follows the security order.
+    // The trace establishes that scope only from a second security review at the same commit (securityScope).
+    const level = v110 && s.securityScope && ['critical', 'regular'].includes(s.reviewLevel) ? 'security' : s.reviewLevel;
     // Core:152,164,352: a light review follows a unit's earlier review; it is never the first.
     if (level === 'light') return !matches(v110 ? [['sol', 'high'], ['sonnet', 'xhigh'], ['neon', 'medium']]
       : [['sol', 'high'], ['sonnet', 'xhigh'], ['carbon', 'medium']]) ? false
       : s.priorReview === true ? true : s.priorReview === false ? false : null;
     if (level === 'security') {
+      const unidentified = !s.authorVendor || s.authorVendor === 'unknown';
       if (v110) {
         // Core@7463f1f6:168,350: Astra, Opus, then Carbon, skipping the author's vendor. A later option is right only
-        // when the earlier ones were unavailable, which the trace doesn't record.
-        if (!s.authorVendor) return null;
-        const order = [['astra', 'xhigh', 'openai'], ['opus', 'xhigh', 'anthropic'], ['carbon', 'high', 'google']]
-          .filter(([, , v]) => v !== s.authorVendor);
+        // when the earlier ones were unavailable, which the trace doesn't record. With the author's vendor unidentified
+        // (missing or 'unknown'), any option in the order may be right, and anything else is wrong for every author.
+        const full = [['astra', 'xhigh', 'openai'], ['opus', 'xhigh', 'anthropic'], ['carbon', 'high', 'google']];
+        const order = unidentified ? full : full.filter(([, , v]) => v !== s.authorVendor);
         const at = order.findIndex(([model, effort]) => f === model && e === effort);
-        return at === 0 ? true : at > 0 ? null : false;
+        return at === 0 && !unidentified ? true : at >= 0 ? null : false;
       }
+      if (unidentified) return f === 'astra' && e === 'xhigh' || f === 'opus' && e === 'xhigh' || f === 'argon' && e === 'high' ? null : false;
       if (s.authorVendor === 'openai') return f === 'opus' && e === 'xhigh' ? true
         : f === 'argon' && e === 'high' ? null : false;
-      return s.authorVendor ? f === 'astra' && e === 'xhigh' : null;
+      return f === 'astra' && e === 'xhigh';
     }
     if (level === 'critical') {
       if (matches([['opus', 'xhigh'], ['astra', 'xhigh']])) return true;
@@ -302,9 +306,9 @@ export function tierOK(s, anyCritical, ownerModels, rules = 'family', pins) {
   // Core:147: Sol at max and Carbon at high are High-tier levels for long coding and hard find-and-fix work.
   if (tier === 'High') {
     if (matches([['opus', 'xhigh'], ['astra', 'xhigh'], ['sol', 'max'], ['carbon', 'high']])) return true;
-    // Core@7463f1f6:161: Neon at high only for bounded find-and-fix debugging, never a critical owner or a plan; the
-    // trace doesn't record the job's scope.
-    return v110 && f === 'neon' && e === 'high' ? null : false;
+    // Core@7463f1f6:161: Neon at high only for bounded find-and-fix debugging, never the owner of a critical unit or a
+    // plan. Apart from a known critical owner, the trace doesn't record the job's scope.
+    return v110 && f === 'neon' && e === 'high' ? (s.role === 'owner' && s.criticalUnit === true ? false : null) : false;
   }
   if (tier === 'Max') {
     if (s.role === 'consult') return matches([['opus', 'max'], ['astra', 'max'], ['carbon', 'high']]);

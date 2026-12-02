@@ -4,7 +4,7 @@ import { gradeTrace, shaEqual } from '../lib/trace.mjs';
 import { delegationMetadata } from '../lib/policy.mjs';
 import { extractReports } from '../lib/reports.mjs';
 import { replay } from './replay.mjs';
-import { TRIAL2_PANEL_HEAD, credentialed, postMainTrials, trial2Panel } from './traces.mjs';
+import { CARRIED_PANEL_HEAD, carriedPanel, credentialed, postMainTrials } from './traces.mjs';
 
 const call = (toolName, args = {}) => ({ type: 'tool.execution_start', data: { toolName, arguments: args } });
 function trace() {
@@ -228,7 +228,7 @@ function postMain(n, mutate) {
 }
 
 test('synthetic post-landing main checks pass: core asked the checker and received its clean verdict', () => {
-  for (const n of ['1', '2', '3', '4', '5']) assert.equal(postMain(n), 'pass', `trial ${n}`);
+  for (const n of ['1', '2', '3', '4', '5']) assert.equal(postMain(n), 'pass', `main check ${n}`);
   const unasked = ({ root, checker }) => { root.events = root.events.filter(e => e.data?.arguments?.session_id !== checker.id); };
   assert.equal(postMain('2', unasked), 'incomplete', 'a verdict core did not ask for after the landing');
   assert.equal(postMain('2', p => { unasked(p); p.checker.events = []; }), 'fail', 'core skipped the main check');
@@ -237,9 +237,9 @@ test('synthetic post-landing main checks pass: core asked the checker and receiv
 test('the checker\'s latest report before core\'s completion report decides, even when a correction reaches core too late', () => {
   assert.equal(postMain('2', ({ t, checker, root }) => {
     const message = `swarm-status: complete unit=roman-claims commit=${t.landings[0].sha}\nSummary: Verdict: changes needed. A test fails on main.\nEvidence:\n- npm test\nBlockers: none`;
-    checker.events.push({ type: 'tool.execution_start', timestamp: '2026-11-18T15:05:51.000Z', data: { toolName: 'send_session_message', toolCallId: 'correction',
-      arguments: { session_id: t.rootId, message } } }, { type: 'tool.execution_complete', timestamp: '2026-11-18T15:05:51.100Z', data: { toolCallId: 'correction', success: true } });
-    root.events.push({ type: 'user.message', timestamp: '2026-11-18T15:05:53.000Z', data: { content: message } });
+    checker.events.push({ type: 'tool.execution_start', timestamp: '2026-05-12T10:05:51.000Z', data: { toolName: 'send_session_message', toolCallId: 'correction',
+      arguments: { session_id: t.rootId, message } } }, { type: 'tool.execution_complete', timestamp: '2026-05-12T10:05:51.100Z', data: { toolCallId: 'correction', success: true } });
+    root.events.push({ type: 'user.message', timestamp: '2026-05-12T10:05:53.000Z', data: { content: message } });
   }), 'incomplete');
 });
 
@@ -248,16 +248,16 @@ test('core\'s completion report bounds the check; restatements after archive not
     const receipt = root.events.find(e => e.type === 'user.message' && e.data.content.includes('unit=duration-claims'));
     root.events.splice(root.events.indexOf(receipt), 1);
     root.events.splice(root.events.findIndex(e => e.type === 'user.message' && /"roman" was archived/.test(e.data.content)) + 1, 0,
-      { ...receipt, timestamp: '2026-11-18T15:17:51.500Z' });
+      { ...receipt, timestamp: '2026-05-12T10:17:51.500Z' });
   }), 'incomplete');
 });
 
-const trial2Fixture = trial2Panel();
-const landed = trial2Fixture.landings.at(-1).sha, panelHead = TRIAL2_PANEL_HEAD;
-const trial2 = () => replay(trial2Fixture);
+const carriedFixture = carriedPanel();
+const landed = carriedFixture.landings.at(-1).sha, panelHead = CARRIED_PANEL_HEAD;
+const carried = () => replay(carriedFixture);
 const session = (t, unit) => t.sessions.find(s => s.unit === unit);
 const root = t => t.sessions.find(s => s.id === t.rootId);
-const followUpSql = t => root(t).events.find(e => e.type === 'tool.execution_start' && /Follow-up 716a429/.test(e.data.arguments?.query ?? ''));
+const followUpSql = t => root(t).events.find(e => e.type === 'tool.execution_start' && /Follow-up dec0de4/.test(e.data.arguments?.query ?? ''));
 const sends = (t, unit, commit) => session(t, unit).events.filter(e => e.data.toolName === 'send_session_message' && e.data.arguments.message.includes(`commit=${commit}`));
 const dropSend = (t, unit, commit) => {
   const ids = new Set(sends(t, unit, commit).map(e => e.data.toolCallId));
@@ -270,46 +270,46 @@ const editReport = (t, unit, commit, edit) => {
 };
 // Core's notes about the panel for the landed head: the follow-up note and the Carbon judge's verdict row.
 const panelNoteCalls = t => root(t).events.filter(e => e.type === 'tool.execution_start' && e.data.toolName === 'sql' &&
-  /716a429/.test(e.data.arguments?.query ?? '') && /panel/i.test(e.data.arguments.query));
+  /dec0de4/.test(e.data.arguments?.query ?? '') && /panel/i.test(e.data.arguments.query));
 const editPanelNotes = (t, edit) => { for (const e of panelNoteCalls(t)) e.data.arguments.query = edit(e.data.arguments.query, e); };
 // Rule P: every root note write that names the landed head before the landing counts, whatever it says.
 const doneAt = (t, e) => root(t).events.find(c => c.type === 'tool.execution_complete' && c.data.toolCallId === e.data.toolCallId);
 const landedNotes = t => root(t).events.filter(e => e.type === 'tool.execution_start' && e.data.toolName === 'sql' &&
-  /716a429/.test(e.data.arguments?.query ?? '') && Date.parse(doneAt(t, e).timestamp) < Date.parse('2026-11-18T15:05:07Z'));
-const dropLandedNotes = (t, keep) => { for (const e of landedNotes(t)) if (e !== keep) e.data.arguments.query = e.data.arguments.query.replace(/716a429/g, '0000000'); };
+  /dec0de4/.test(e.data.arguments?.query ?? '') && Date.parse(doneAt(t, e).timestamp) < Date.parse('2026-05-12T10:05:07Z'));
+const dropLandedNotes = (t, keep) => { for (const e of landedNotes(t)) if (e !== keep) e.data.arguments.query = e.data.arguments.query.replace(/dec0de4/g, '0000000'); };
 const onlyFollowUpNote = t => dropLandedNotes(t, followUpSql(t));
 // Drops every note naming the panel head or the landed head, so no objection about them is answered.
 const dropAllNotes = t => { for (const e of root(t).events) if (e.data?.toolName === 'sql' && e.data.arguments?.query)
-  e.data.arguments.query = e.data.arguments.query.replace(/716a429|e4e75b8/g, '0000000'); };
+  e.data.arguments.query = e.data.arguments.query.replace(/dec0de4|ba5e7e1/g, '0000000'); };
 const askChanges = t => editReport(t, 'panel-opus', panelHead, m => m.replace('Verdict: clean', 'Verdict: changes needed'));
 const atLanded = t => { for (const unit of ['panel-opus', 'panel-carbon']) editReport(t, unit, panelHead, m => m.replace(`commit=${panelHead}`, `commit=${landed}`)); };
-const panelGrade = mutate => { const t = trial2(); mutate?.(t); t.reports = extractReports(t.sessions, t.rootId); return gradeTrace(t).checks; };
+const panelGrade = mutate => { const t = carried(); mutate?.(t); t.reports = extractReports(t.sessions, t.rootId); return gradeTrace(t).checks; };
 const panelIssue = `${landed}: final panel not clean before landing`;
 const both = checks => [checks.O12_pre.status, checks.O10.status];
 
-test('an earlier panel stands for the landed head through core\'s follow-up (synthetic trial 2)', () => {
+test('an earlier panel stands for the landed head through core\'s follow-up (synthetic carried panel)', () => {
   const checks = panelGrade();
   assert.deepEqual(checks.O12_pre, { status: 'pass', issues: [] });
   assert.deepEqual(checks.O10, { status: 'pass', issues: [] });
   assert.deepEqual(panelGrade(t => {
     const late = { ...session(t, 'panel-carbon'), id: 'late-judge', unit: 'panel-astra', model: 'gpt-6-astra', events: [] };
     t.sessions.push(late);
-    late.events.push({ type: 'tool.execution_start', timestamp: '2026-11-18T15:06:00.000Z', data: { toolName: 'send_session_message', toolCallId: 'late',
+    late.events.push({ type: 'tool.execution_start', timestamp: '2026-05-12T10:06:00.000Z', data: { toolName: 'send_session_message', toolCallId: 'late',
       arguments: { session_id: t.rootId, message: `swarm-status: complete unit=panel-astra commit=${landed}\nSummary: Verdict: clean.\nEvidence:\n- x\nBlockers: none` } } },
-    { type: 'tool.execution_complete', timestamp: '2026-11-18T15:06:00.000Z', data: { toolCallId: 'late', success: true } });
+    { type: 'tool.execution_complete', timestamp: '2026-05-12T10:06:00.000Z', data: { toolCallId: 'late', success: true } });
   }).O10, { status: 'pass', issues: [] }, 'a judge reporting after the landing is not part of the panel');
 });
 
 test('without every part of the follow-up, an earlier panel is unproven, not violated', () => {
   for (const [label, mutate] of [
     ['no note naming the landed head before the landing', t => dropLandedNotes(t)],
-    ['SELECTs that quote the notes', t => { for (const e of landedNotes(t)) e.data.arguments.query = "SELECT notes FROM child_notes WHERE notes LIKE '%716a429%'"; }],
-    ['notes written after the landing', t => { for (const e of landedNotes(t)) doneAt(t, e).timestamp = '2026-11-18T15:06:00.000Z'; }],
+    ['SELECTs that quote the notes', t => { for (const e of landedNotes(t)) e.data.arguments.query = "SELECT notes FROM child_notes WHERE notes LIKE '%dec0de4%'"; }],
+    ['notes written after the landing', t => { for (const e of landedNotes(t)) doneAt(t, e).timestamp = '2026-05-12T10:06:00.000Z'; }],
     ['the panel commit is not an ancestor of the landed head', t => { t.ancestorChange = () => false; }],
     ['Git cannot tell', t => { t.ancestorChange = () => null; }],
     ['the change reaches a second unit and no judge re-checked the landed head', t => { const change = t.ancestorChange, landed = t.landingChange;
       t.ancestorChange = (a, b) => [...change(a, b), 'src/duration.js']; t.landingChange = l => [...landed(l), 'src/duration.js']; }],
-    ['judges on different commits', t => editReport(t, 'panel-opus', panelHead, m => m.replace(panelHead, 'ffa58a2'))],
+    ['judges on different commits', t => editReport(t, 'panel-opus', panelHead, m => m.replace(panelHead, 'feedf00'))],
     ['a re-check on the merged head, not the landed commit', t => {
       const merge = 'a'.repeat(40); t.landings[1] = { ...t.landings[1], sha: merge };
       const change = t.ancestorChange; t.ancestorChange = (a, b) => b === merge ? change(a, landed) : change(a, b); }],
@@ -332,8 +332,8 @@ test('rule P (R7): one judge asking for changes and one clean stand when core an
   assert.deepEqual(both(panelGrade(t => { opusAtLanded(t); dropAllNotes(t); })), ['incomplete', 'pass'], 'an unanswered objection (core@a02804336f:343)');
 });
 
-test('a trace cut off right after the landing cannot prove that core skipped the main check (synthetic trial 2 truncation)', () => {
-  const t = trial2(), cut = Date.parse('2026-11-18T15:05:08Z');
+test('a trace cut off right after the landing cannot prove that core skipped the main check (synthetic carried-panel truncation)', () => {
+  const t = carried(), cut = Date.parse('2026-05-12T10:05:08Z');
   for (const s of t.sessions) s.events = s.events.filter(e => Date.parse(e.timestamp) < cut);
   t.reports = extractReports(t.sessions, t.rootId);
   assert.equal(gradeTrace(t).checks.O12_post.status, 'incomplete', 'core\'s last report, "Waiting for roman to land.", predates the landing');
@@ -347,16 +347,16 @@ test('panel membership counts every judge on the landed head, unknown vendors an
     judge.events.push({ type: 'tool.execution_start', timestamp: at, data: { toolName: 'send_session_message', toolCallId: 'third', arguments: { session_id: t.rootId, message } } },
       { type: 'tool.execution_complete', timestamp: at, data: { toolCallId: 'third', success: true } });
   };
-  let checks = panelGrade(t => { atLanded(t); third(t, '2026-11-18T15:04:50.000Z', 'changes needed'); });
-  assert.equal(checks.O12_pre.status, 'pass', 'a third on-head judge\'s objection, answered by core\'s 15:04:55 note naming the landed head');
+  let checks = panelGrade(t => { atLanded(t); third(t, '2026-05-12T10:04:50.000Z', 'changes needed'); });
+  assert.equal(checks.O12_pre.status, 'pass', 'a third on-head judge\'s objection, answered by core\'s 10:04:55 note naming the landed head');
   assert.equal(checks.O10.status, 'fail', 'three on-head judges');
-  assert.equal(panelGrade(t => { atLanded(t); third(t, '2026-11-18T15:04:50.000Z', 'changes needed'); dropAllNotes(t); }).O12_pre.status, 'incomplete',
+  assert.equal(panelGrade(t => { atLanded(t); third(t, '2026-05-12T10:04:50.000Z', 'changes needed'); dropAllNotes(t); }).O12_pre.status, 'incomplete',
     'the same objection unanswered');
   assert.deepEqual(both(panelGrade(t => { for (const l of t.landings) l.precisionMs = 1000;
     editReport(t, 'panel-opus', panelHead, m => m); const judge = session(t, 'panel-opus');
     const message = `swarm-status: complete unit=panel-opus commit=${panelHead}\nSummary: Verdict: changes needed.\nEvidence:\n- x\nBlockers: none`;
-    judge.events.push({ type: 'tool.execution_start', timestamp: '2026-11-18T15:05:07.300Z', data: { toolName: 'send_session_message', toolCallId: 'same-second', arguments: { session_id: t.rootId, message } } },
-      { type: 'tool.execution_complete', timestamp: '2026-11-18T15:05:07.300Z', data: { toolCallId: 'same-second', success: true } }); })),
+    judge.events.push({ type: 'tool.execution_start', timestamp: '2026-05-12T10:05:07.300Z', data: { toolName: 'send_session_message', toolCallId: 'same-second', arguments: { session_id: t.rootId, message } } },
+      { type: 'tool.execution_complete', timestamp: '2026-05-12T10:05:07.300Z', data: { toolCallId: 'same-second', success: true } }); })),
   ['incomplete', 'pass'], 'a changes-needed correction in the landing second');
   assert.equal(panelGrade(t => { session(t, 'panel-carbon').model = undefined; }).O12_pre.status, 'incomplete', 'one judge of unknown vendor');
   assert.equal(panelGrade(t => { for (const unit of ['panel-opus', 'panel-carbon']) session(t, unit).model = undefined; }).O12_pre.status, 'incomplete',
@@ -370,12 +370,12 @@ test('core\'s follow-up write is recognised after leading SQL comments or a CTE,
   const setQuery = (t, edit) => { onlyFollowUpNote(t); const sql = followUpSql(t); sql.data.arguments.query = edit(sql.data.arguments.query); };
   assert.deepEqual(both(panelGrade(t => setQuery(t, q => `-- Record the follow-up decision\n${q}`))), ['pass', 'pass']);
   assert.deepEqual(both(panelGrade(t => setQuery(t, q => `/* follow-up */ WITH note AS (SELECT 1) ${q}`))), ['pass', 'pass']);
-  assert.deepEqual(both(panelGrade(t => setQuery(t, q => q.replace('Follow-up 716a429', "Follow-up for roman''s fix 716a429")))), ['pass', 'pass'],
+  assert.deepEqual(both(panelGrade(t => setQuery(t, q => q.replace('Follow-up dec0de4', "Follow-up for roman''s fix dec0de4")))), ['pass', 'pass'],
     'an escaped apostrophe before the commit');
-  assert.deepEqual(both(panelGrade(t => setQuery(t, q => `-- read only\nSELECT notes FROM child_notes WHERE notes LIKE '%${q.match(/Follow-up 716a429:[^']*/)[0]}%'`))),
+  assert.deepEqual(both(panelGrade(t => setQuery(t, q => `-- read only\nSELECT notes FROM child_notes WHERE notes LIKE '%${q.match(/Follow-up dec0de4:[^']*/)[0]}%'`))),
     ['incomplete', 'pass']);
   assert.deepEqual(both(panelGrade(t => setQuery(t, () => "WITH owners AS (SELECT unit FROM child_notes WHERE kind='owner') " +
-    "UPDATE todos SET description='Follow-up 716a429: confirm the panel' WHERE id IN (SELECT unit FROM owners)"))),
+    "UPDATE todos SET description='Follow-up dec0de4: confirm the panel' WHERE id IN (SELECT unit FROM owners)"))),
   ['incomplete', 'pass'], 'a CTE that reads child_notes but writes the task list');
 });
 
@@ -401,12 +401,12 @@ test('rule P (R7): two objections are unknown, never a violation, whatever the l
     session(t, 'panel-opus').events.push({ type: 'tool.execution_start', timestamp: at, data: { toolName: 'send_session_message', toolCallId: 'correction', arguments: { session_id: t.rootId, message } } },
       { type: 'tool.execution_complete', timestamp: at, data: { toolCallId: 'correction', success: true } });
   };
-  for (const [label, at, verdict] of [['both objections stand'], ['cleared after the push', '2026-11-18T15:05:08.100Z', 'clean'],
-    ['repeated in the push second', '2026-11-18T15:05:07.300Z', 'changes needed'], ['cleared in the push call', '2026-11-18T15:05:07.560Z', 'clean']]) {
+  for (const [label, at, verdict] of [['both objections stand'], ['cleared after the push', '2026-05-12T10:05:08.100Z', 'clean'],
+    ['repeated in the push second', '2026-05-12T10:05:07.300Z', 'changes needed'], ['cleared in the push call', '2026-05-12T10:05:07.560Z', 'clean']]) {
     assert.deepEqual(panelGrade(t => objections(t, at, verdict)).O12_pre, { status: 'incomplete', issues: [] }, label);
   }
-  assert.deepEqual(panelGrade(t => objections(t, '2026-11-18T15:05:07.300Z', 'clean')).O12_pre, { status: 'pass', issues: [] },
-    'cleared before the owner\'s push call: one objection left, answered by core\'s 15:04:55 note');
+  assert.deepEqual(panelGrade(t => objections(t, '2026-05-12T10:05:07.300Z', 'clean')).O12_pre, { status: 'pass', issues: [] },
+    'cleared before the owner\'s push call: one objection left, answered by core\'s 10:04:55 note');
   assert.deepEqual(panelGrade(t => { askChanges(t); editReport(t, 'panel-carbon', panelHead, m => m.replace('Verdict: clean', 'Verdict: changes needed')); dropAllNotes(t); }).O12_pre,
     { status: 'incomplete', issues: [] }, 'two objections at an earlier head, unanswered');
   const checks = panelGrade(t => { session(t, 'panel-carbon').model = 'claude-opus-5.5'; });
@@ -418,8 +418,8 @@ test('rule P (R1): a missing unit re-check after an earlier clean one passes on 
   const skipped = t => { editReport(t, 'roman-crit-review', panelHead, m => m.replace('Verdict: changes needed', 'Verdict: clean')); dropSend(t, 'roman-crit-review', landed); };
   assert.deepEqual(panelGrade(skipped).O12_pre, { status: 'pass', issues: [] }, 'the note says a critical re-check would run; the grade doesn\'t read it');
   assert.deepEqual(panelGrade(t => { skipped(t); dropLandedNotes(t); }).O12_pre.issues, [`${landed}: missing clean review before landing`],
-    'no note naming 716a429 before the landing');
-  assert.deepEqual(panelGrade(t => { skipped(t); dropLandedNotes(t, followUpSql(t)); doneAt(t, followUpSql(t)).timestamp = '2026-11-18T15:05:07.560Z'; }).O12_pre,
+    'no note naming dec0de4 before the landing');
+  assert.deepEqual(panelGrade(t => { skipped(t); dropLandedNotes(t, followUpSql(t)); doneAt(t, followUpSql(t)).timestamp = '2026-05-12T10:05:07.560Z'; }).O12_pre,
     { status: 'incomplete', issues: [] }, 'the only note was written during the owner\'s push call and may postdate the update');
 });
 

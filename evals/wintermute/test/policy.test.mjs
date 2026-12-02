@@ -7,14 +7,14 @@ import { createHash } from 'node:crypto';
 import { gradeTrace } from '../lib/trace.mjs';
 import { extractReports } from '../lib/reports.mjs';
 import { replay } from './replay.mjs';
-import { LEGACY_SOURCE, trial5 as synthetic5, trial5Models, realisticSpend, runtimeTurns, release110, RELEASE110 } from './traces.mjs';
+import { LEGACY_SOURCE, REUSED_LANDED, reusedChecker, reusedCheckerModels, realisticSpend, runtimeTurns, release110, RELEASE110 } from './traces.mjs';
 
-const trial5 = synthetic5();
-const modelEvidence = { source: LEGACY_SOURCE, events: trial5Models() };
+const reused = reusedChecker();
+const modelEvidence = { source: LEGACY_SOURCE, events: reusedCheckerModels() };
 const pinnedSource = { aiToolsRef: 'a985f90e9f275cc8aca75e8d120fa74ec036d05c', pluginVersion: '1.4.0',
   pluginHash: '2cf27cc95f53123227147b60137f7c4fa87cfc71bb0a6f3c3830d08cfa4ac114' };
 function modelTrial(source = modelEvidence.source) {
-  const t = replay(trial5);
+  const t = replay(reused);
   t.run.source = structuredClone(source);
   for (const e of modelEvidence.events) t.sessions.find(s => s.id === e.data.sessionId).events.unshift(structuredClone(e));
   t.reports = extractReports(t.sessions, t.rootId);
@@ -280,6 +280,10 @@ test('each other 1.10.0 row passes its listed models and fails the rest', () => 
     ['Mid Carbon', mid, 'carbon', 'medium', false], ['Mid Neon xhigh', mid, 'neon', 'xhigh', false],
     ['High Astra', high, 'astra', 'xhigh', true], ['High Carbon', high, 'carbon', 'high', true], ['High Sol', high, 'sol', 'max', true],
     ['High Neon (scope not recorded)', high, 'neon', 'high', null], ['High Astra high', high, 'astra', 'high', false],
+    ['High Neon owner of a critical unit', { role: 'owner', tier: 'High', criticalUnit: true }, 'neon', 'high', false],
+    ['High Neon owner of a regular unit', { role: 'owner', tier: 'High', criticalUnit: false }, 'neon', 'high', null],
+    ['High Neon replaced owner of a critical unit', { role: 'owner', tier: 'High' }, 'neon', 'high', null],
+    ['High Neon one-off on a critical unit', { ...high, criticalUnit: true }, 'neon', 'high', null],
     ['Max consult Carbon', { role: 'consult', tier: 'Max' }, 'carbon', 'high', true], ['Max consult Neon', { role: 'consult', tier: 'Max' }, 'neon', 'high', false],
     ['Document Sonnet', { role: 'document' }, 'sonnet', 'high', true], ['Document Astra', { role: 'document' }, 'astra', 'high', false],
     ['Fact-check Sol high', { role: 'fact-check' }, 'sol', 'high', true], ['Fact-check Astra', { role: 'fact-check' }, 'astra', 'xhigh', true],
@@ -301,6 +305,16 @@ test('each other 1.10.0 row passes its listed models and fails the rest', () => 
     ['Security for Carbon code: Opus', security('google'), 'opus', 'xhigh', null],
     ['Security for Carbon code: Carbon', security('google'), 'carbon', 'high', false],
     ['Security, unknown author', security(undefined), 'astra', 'xhigh', null],
+    ['Security, unidentified author vendor: Astra', security('unknown'), 'astra', 'xhigh', null],
+    ['Security, unidentified author vendor: Carbon', security('unknown'), 'carbon', 'high', null],
+    ['Security, unidentified author vendor: Sol', security('unknown'), 'sol', 'medium', false],
+    ['Security, unknown author: Astra high', security(undefined), 'astra', 'high', false],
+    ['Critical Opus on security code with a same-head second review, Carbon author',
+      { role: 'review', reviewLevel: 'critical', securityScope: true, authorVendor: 'google' }, 'opus', 'xhigh', null],
+    ['Critical Astra on security code with a same-head second review, Carbon author',
+      { role: 'review', reviewLevel: 'critical', securityScope: true, authorVendor: 'google' }, 'astra', 'xhigh', true],
+    ['Regular Astra xhigh on security code with a same-head second review, Opus author',
+      { role: 'review', reviewLevel: 'regular', securityScope: true, authorVendor: 'anthropic' }, 'astra', 'xhigh', true],
     ['Final panel critical Carbon', { role: 'panel', panelType: 'final' }, 'carbon', 'high', true, true],
     ['Final panel critical Astra high', { role: 'panel', panelType: 'final' }, 'astra', 'high', false, true],
     ['Final panel regular Carbon', { role: 'panel', panelType: 'final' }, 'carbon', 'medium', true],
@@ -327,6 +341,41 @@ test('a 1.10.0 trial grades its Fable rows end to end', () => {
   assert.deepEqual(gradeTrace(trace110({ second: 'clean' })).checks.O12_pre, { status: 'pass', issues: [] });
 });
 
+test('under 1.10.0 a started second security review with no verdict on the landed head before landing fails O12_pre', () => {
+  // Core@7463f1f6:351,380: the unit merges only when both security reviews are clean at the same commit.
+  for (const second of ['absent', 'blocked', 'needs_input', 'late']) {
+    const t = trace110({ second });
+    const head = t.landings[0].sha;
+    assert.deepEqual(gradeTrace(t).checks.O12_pre, { status: 'fail', issues: [`${head}: missing second security review verdict before landing`] }, second);
+  }
+});
+
+test('under 1.10.0 a Neon owner at high fails when its own unit is critical and stays unknown otherwise', () => {
+  // Core@7463f1f6:161: Neon at high is never the owner of a critical unit; a unit is critical when its first review is.
+  const critical = trace110({ owner: ['gemini-4-neon', 'high'] });
+  assert.deepEqual(gradeTrace(critical).checks.O7_O9,
+    { status: 'fail', issues: ['session-auth: actual model/effort violates its tier or kickoff'] });
+  const regular = trace110({ owner: ['gemini-4-neon', 'high'], level: 'regular', reviewer: ['gpt-6.2-astra', 'high'] });
+  assert.deepEqual(gradeTrace(regular).checks.O7_O9, { status: 'incomplete', issues: [] });
+  // A replaced owner (core@7463f1f6:186) took the unit before it was known to be critical.
+  const replaced = trace110({ owner: ['gemini-4-neon', 'high'] });
+  replaced.registry.find(r => r.session_id === 'session-auth').outcome = 'closed';
+  assert.deepEqual(gradeTrace(replaced).checks.O7_O9.issues, []);
+});
+
+test('under 1.10.0 a same-head second security review puts the unit\'s first review in the security order', () => {
+  // Core@7463f1f6:168,350-351: a second security review covers code that a security review covers, which follows the
+  // order Astra, Opus, Carbon, skipping the author's vendor. For Carbon-written code Opus is a later option: unknown.
+  const google = { owner: ['gemini-4-carbon', 'high'], reviewer: ['claude-opus-5.5', 'xhigh'] };
+  assert.deepEqual(gradeTrace(trace110({ ...google, second: 'clean' })).checks.O7_O9, { status: 'incomplete', issues: [] });
+  assert.deepEqual(gradeTrace(trace110({ ...google, second: 'clean', reviewer: ['gpt-6.2-astra', 'xhigh'] })).checks.O7_O9,
+    { status: 'pass', issues: [] });
+  // A verdict on another commit is not the same-head evidence, and with only the generic critical row, Opus passes.
+  for (const second of ['stale', undefined]) {
+    assert.deepEqual(gradeTrace(trace110({ ...google, second })).checks.O7_O9, { status: 'pass', issues: [] }, String(second));
+  }
+});
+
 test('under 1.10.0 a Fable final judge fails the panel vendor rule', () => {
   const t = trace110({});
   const judge = t.sessions.find(s => s.id === 'session-panel-carbon');
@@ -348,9 +397,9 @@ test('a human wait after a same-work judge reported is unknown; before it, or wi
   }
 });
 
-// Baseline 44432433738 trial 5 (plugin 1.2.2): core sent roman's two later claims checks and the main check to
-// roman's first claims checker, which plugins before 1.5.2 allow.
-const reusedRoman = '2c6e6aa90ed98c64fe3378beb0faa837faba964b';
+// The reused-checker swarm (plugin 1.2.2): core sent roman's two later claims checks and the main check to roman's
+// first claims checker, which plugins before 1.5.2 allow.
+const reusedRoman = REUSED_LANDED;
 function snapshotTrial(pluginVersion, coreAgent) {
   const t = modelTrial({ aiToolsRef: 'e'.repeat(40), pluginVersion, pluginHash: 'a'.repeat(64), coreAgentSha256: sha256(coreAgent) });
   t.coreAgent = coreAgent;
@@ -450,7 +499,7 @@ test('an unpinned creation request fails even when its workspace never starts or
     const t = modelTrial(pinnedSource);
     usePinned(t);
     const root = t.sessions.find(s => s.id === t.rootId);
-    root.events.push({ type: 'tool.execution_start', timestamp: '2026-11-19T02:00:00Z',
+    root.events.push({ type: 'tool.execution_start', timestamp: '2026-05-13T08:00:00Z',
       data: { toolName: 'create_session', toolCallId: 'ghost-call', arguments: {
         kickoff: { agent: 'wintermute:wintermute-peon', model: 'gpt-6.2-astra', reasoning_effort: 'xhigh' },
       } } });
@@ -621,7 +670,7 @@ test('only a model message without a charge stops spending; in-flight, cancelled
     'duplicate charge must not pay for another turn');
 });
 
-test('a synthetic swarm event replay stays countable through final landing, including its 162.5s call', () => {
+test('a synthetic swarm event replay stays countable through final landing, including its 158.5s call', () => {
   const { landingAt, records } = realisticSpend();
   const sessions = new Map();
   for (const { session, ...event } of records) {
@@ -634,7 +683,7 @@ test('a synthetic swarm event replay stays countable through final landing, incl
     const prefix = [...sessions.values()].map(events => events.filter(e => Date.parse(e.timestamp) <= now));
     assert.equal(spendState(prefix).status, 'countable', new Date(now).toISOString());
   }
-  assert.equal(spendState([...sessions.values()]).usd, 4.20180172585);
+  assert.equal(spendState([...sessions.values()]).usd, 4.18287032585);
 });
 
 test('runtime 1.0.106 turns with no model output or a runtime-only message keep spend countable', () => {
@@ -648,7 +697,7 @@ test('runtime 1.0.106 turns with no model output or a runtime-only message keep 
     const nano = events.filter(e => e.type === 'session.usage_record').reduce((n, e) => n + e.data.usage.copilotUsage.totalNanoAiu, 0);
     assert.equal(spendState([events]).usd, nano / 1e11, session);
   }
-  // Trial 44275353831 stopped as budget_unknown on its claims session's latest turn, which ended with no model output.
+  // A claims session whose latest turn ended with no model output stays countable; it must not stop as budget_unknown.
   const charge = { id: 'u1', type: 'session.usage_record', data: { usage: { apiCallId: 'c1', copilotUsage: { totalNanoAiu: 1e10 } } } };
   const claims = [{ type: 'assistant.turn_start' }, charge, { type: 'assistant.message', data: { model: 'gpt-6.2-sol' } },
     { type: 'tool.execution_start' }, { type: 'assistant.turn_end' }, { type: 'assistant.turn_start' }, { type: 'assistant.turn_end' }];
@@ -661,34 +710,34 @@ test('runtime 1.0.106 turns with no model output or a runtime-only message keep 
 });
 
 test('a native compaction that did paid work needs its charge, even in a turn with no model output', () => {
-  // Real runtime 1.0.106 compaction (session 62b332e9, events.jsonl:461), projected to its usage fields.
-  const real = { id: 'ed9bde05-1112-4d8c-8acf-4b7b194e94f0', type: 'session.compaction_complete', timestamp: '2026-11-17T12:07:46.090Z',
+  // A runtime 1.0.106 compaction event in the shape the runtime logs, projected to its usage fields; the values are made up.
+  const paid = { id: '9c0e7a11-0000-4000-8000-000000000001', type: 'session.compaction_complete', timestamp: '2026-05-11T09:30:12.000Z',
     data: { success: true, outcome: 'applied', compactionTokensUsed: { requestCount: 1, model: 'claude-opus-5.5', aiCreditsStatus: 'complete',
-      inputTokens: 161729, outputTokens: 6898, cacheReadTokens: 157327, cacheWriteTokens: 4398, copilotUsage: { totalNanoAiu: 19143140000 } } } };
+      inputTokens: 120000, outputTokens: 5000, cacheReadTokens: 110000, cacheWriteTokens: 3000, copilotUsage: { totalNanoAiu: 17250000000 } } } };
   const turn = (event) => [{ type: 'assistant.turn_start' }, event, { type: 'assistant.turn_end' }];
-  assert.deepEqual(spendState([turn(real)]), { status: 'countable', usd: 0.1914314 });
+  assert.deepEqual(spendState([turn(paid)]), { status: 'countable', usd: 0.1725 });
   // Review repro E1: the same event without its charge must stop, not count as $0.
-  const { copilotUsage, ...unpaid } = real.data.compactionTokensUsed;
-  assert.equal(spendState([turn({ ...real, data: { ...real.data, compactionTokensUsed: unpaid } })]).reason, 'uncountable usage record');
+  const { copilotUsage, ...unpaid } = paid.data.compactionTokensUsed;
+  assert.equal(spendState([turn({ ...paid, data: { ...paid.data, compactionTokensUsed: unpaid } })]).reason, 'uncountable usage record');
   for (const work of [{ requestCount: 1 }, { outputTokens: 5 }, { model: 'claude-opus-5.5' }]) {
-    assert.equal(spendState([turn({ ...real, data: { compactionTokensUsed: work } })]).status, 'unknown', JSON.stringify(work));
+    assert.equal(spendState([turn({ ...paid, data: { compactionTokensUsed: work } })]).status, 'unknown', JSON.stringify(work));
   }
-  // No paid work: an all-zero usage block, or a compaction cancelled before any output (real: 7060d3e0 events.jsonl:1364).
+  // No paid work: an all-zero usage block, or a compaction cancelled before any output.
   const zero = { requestCount: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-  assert.deepEqual(spendState([turn({ ...real, data: { success: true, compactionTokensUsed: zero } })]), { status: 'countable', usd: 0 });
+  assert.deepEqual(spendState([turn({ ...paid, data: { success: true, compactionTokensUsed: zero } })]), { status: 'countable', usd: 0 });
   const cancelled = (id, timestamp, outputEventCount, answerChars, reasoningChars) => ({ id, type: 'session.compaction_complete', timestamp,
     data: { success: false, outcome: 'cancelled', outcomeReason: 'session_shutdown',
       summarizerProgress: { outputEventCount, streamEventCount: outputEventCount, answerChars, reasoningChars } } });
-  assert.deepEqual(spendState([turn(cancelled('d0da3177-20ba-4bc9-b84d-e457a19d1ae9', '2026-11-17T16:04:08.591Z', 0, 0, 0))]),
+  assert.deepEqual(spendState([turn(cancelled('9c0e7a11-0000-4000-8000-000000000002', '2026-05-11T13:00:00.000Z', 0, 0, 0))]),
     { status: 'countable', usd: 0 });
-  // Review re-check: real cancelled compactions that streamed output but report no charge (adcb3050 :343, e2dcbe0e :362).
-  for (const streamed of [cancelled('aec62ec4-0ede-41bb-8329-5c9dbaef0e06', '2026-11-14T11:56:22.970Z', 74, 5928, 0),
-    cancelled('fc1cd623-0dbe-46db-9c25-45889b221430', '2026-11-17T12:06:40.718Z', 252, 22872, 249)]) {
+  // Review re-check: cancelled compactions that streamed output but report no charge.
+  for (const streamed of [cancelled('9c0e7a11-0000-4000-8000-000000000003', '2026-05-08T10:15:00.000Z', 60, 4800, 0),
+    cancelled('9c0e7a11-0000-4000-8000-000000000004', '2026-05-11T09:29:00.000Z', 200, 18000, 180)]) {
     assert.equal(spendState([turn(streamed)]).reason, 'uncountable usage record', streamed.id);
     assert.equal(usageCost([streamed], 0).status, 'incomplete', streamed.id);
   }
   for (const key of ['outputEventCount', 'answerChars', 'reasoningChars']) {
-    const one = cancelled('x', '2026-11-17T00:00:00Z', 0, 0, 0);
+    const one = cancelled('x', '2026-05-11T00:00:00Z', 0, 0, 0);
     one.data.summarizerProgress[key] = 1;
     assert.equal(spendState([turn(one)]).status, 'unknown', key);
   }

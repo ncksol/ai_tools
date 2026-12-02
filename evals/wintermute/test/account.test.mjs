@@ -11,7 +11,7 @@ import { trialSummary, preflightSummary } from '../lib/summary.mjs';
 import { authFailureTrial } from './synthetic.mjs';
 
 const pin = JSON.parse(fs.readFileSync(path.join(ROOT, 'app-pin.json'), 'utf8'));
-// A synthetic archive with the gate failure of run 44262060639 (App 1.4.2, PAT seeded without clientId): the App
+// A synthetic archive with the shape of an App 1.4.2 account-gate failure (a PAT seeded without clientId): the App
 // refused the token before any session existed, and the database had no sessions.
 const firstTrial = authFailureTrial();
 after(() => fs.rmSync(firstTrial, { recursive: true, force: true }));
@@ -51,7 +51,7 @@ test('the client ID is pinned to the exact App version and an uncovered App fail
   assert.throws(() => accountClientId(unpinned), /not covered/);
 });
 
-test('a gate failure like run 44262060639 grades as an account-gate failure: infrastructure, selection incomplete, no violation', () => {
+test('an App 1.4.2 account-gate failure grades as one: infrastructure, selection incomplete, no violation', () => {
   const gate = accountGate(readWsFrames(firstTrial));
   assert.deepEqual(gate, { status: 'failed', issues: ['invalid_token'], authRequired: true, sessionRefused: true, account: null });
   const evidence = loadEvidence(firstTrial, 'smoke', { core: ['create_session'], peon: ['bash'] });
@@ -80,14 +80,14 @@ test('an early auth issue cannot relabel a run with prompt, timeout or child evi
   assert.equal(evidence.accountGate.status, 'failed');
   const hidden = { passed: false, pass: 0, tests: 2 };
   const timedOut = { ...evidence, rootId: 'root', sessions: [{ id: 'root', agent: 'wintermute:wintermute-core', events: [] }],
-    run: { ...evidence.run, reason: 'timeout', rootId: 'root', promptAt: '2026-11-18T07:51:40Z' } };
+    run: { ...evidence.run, reason: 'timeout', rootId: 'root', promptAt: '2026-05-12T09:10:00Z' } };
   const r = gradeEvidence(timedOut, hidden);
   assert.equal(r.status, 'complete');
   assert.equal(r.infraClass, null);
   assert.equal(r.termination, 'timeout');
   assert.equal(r.wallSeconds, 2700);
   const child = { id: 'child', agent: 'wintermute:wintermute-peon', role: 'owner', events: [
-    { type: 'tool.execution_start', timestamp: '2026-11-18T07:52:00Z', data: { toolName: 'create_session', arguments: {} } }] };
+    { type: 'tool.execution_start', timestamp: '2026-05-12T09:10:20Z', data: { toolName: 'create_session', arguments: {} } }] };
   for (const run of [timedOut.run, { ...evidence.run }]) {
     const graded = gradeEvidence({ ...timedOut, run, sessions: [...timedOut.sessions, child] }, hidden);
     assert.equal(graded.infraClass, null);

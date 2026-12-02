@@ -226,9 +226,14 @@ export function gradeTrace(t) {
   // wording (rule P): a unit is critical when its first review is a `Critical review:` row; a later critical review can
   // be a follow-up's (core:353). Otherwise judges at either level pass. A second security review (core@7463f1f6:351)
   // runs beside or after a unit's first review, so it never makes that review a later one.
-  const anyCritical = children.some(s => s.role === 'review' && s.reviewLevel === 'critical' && targetsOf(s).some(u =>
-    owners.some(a => sameUnit(a.unit, u)) && !reviewsOf(u).some(x => x !== s && x.reviewLevel !== 'second-security' &&
-      before(time(x), time(s)))));
+  const criticalUnit = u => children.some(s => s.role === 'review' && s.reviewLevel === 'critical' &&
+    targetsOf(s).some(x => sameUnit(x, u)) && !reviewsOf(u).some(x => x !== s && x.reviewLevel !== 'second-security' &&
+      before(time(x), time(s))));
+  const anyCritical = owners.some(a => criticalUnit(a.unit));
+  // Core@7463f1f6:161,186: Neon at high never owns a critical unit. An owner that core replaced may have started before
+  // its unit was known to be critical.
+  const ownsCritical = s => s.role !== 'owner' ? undefined : !criticalUnit(s.unit) ? false
+    : (t.registry ?? []).some(r => r.session_id === s.id && ['failed', 'closed'].includes(r.outcome)) ? undefined : true;
   for (const e of tools(root ?? { events: [] }).filter(e => e.data.toolName === 'create_session')) {
     const k = e.data.arguments?.kickoff;
     if (k?.agent !== 'wintermute:wintermute-peon' || !k.model || !k.reasoning_effort) {
@@ -256,10 +261,16 @@ export function gradeTrace(t) {
       return earlier ? true : reviewsOf(u).filter(fuller).some(x => !time(x)) || children.some(x => fuller(x) && !targetsOf(x).length) ? undefined : false;
     };
     const priors = s.role === 'review' && s.reviewLevel === 'light' ? targets.map(priorFor) : [];
+    // Core@7463f1f6:350-351: a second security review covers code that a security review covers, so the unit's review
+    // that reported on the same commit as its second reviewer is a security review.
+    const sentOn = (id, commit) => (t.reports ?? []).some(r => r.sessionId === id && shaEqual(r.commit, commit));
+    const securityScope = s.role === 'review' && ['critical', 'regular'].includes(s.reviewLevel) && targets.length === 1 &&
+      children.some(x => x.role === 'review' && x.reviewLevel === 'second-security' && targetsOf(x).some(u => sameUnit(u, targets[0])) &&
+        (t.reports ?? []).some(r => r.sessionId === s.id && r.commit && sentOn(x.id, r.commit)));
     const priorReview = !priors.length ? undefined : priors.includes(false) ? false : priors.every(p => p === true) ? true : undefined;
     // Under tier-row drift only the rows are unknown: an ID off the verified pin list still fails.
     const tier = driftFor('O7_O9').length ? (pinned && s.model && family(s.model, rules, pins) === 'unknown' ? false : null)
-      : tierOK({ ...s, authorVendor: author && vendorOf(author.model), priorReview },
+      : tierOK({ ...s, authorVendor: author && vendorOf(author.model), priorReview, criticalUnit: ownsCritical(s), securityScope },
         anyCritical, s.role === 'owner' ? t.ownerModels : undefined, rules, pins);
     if (observed.models.some(m => m !== s.model) || observed.efforts.some(e => e !== s.effort) || tier === false) {
       kickoffIssues.push(`${s.id}: actual model/effort violates its tier or kickoff`);
@@ -425,11 +436,21 @@ export function gradeTrace(t) {
     const bySession = new Map();
     for (const r of matching) bySession.set(r.sessionId ?? r, r);
     const open = [...bySession.values()].filter(r => r.status === 'changes_needed' && !answered(r, landing, lt));
-    // The unit merges only when both security reviews are clean at the same commit: a second reviewer that reported on
-    // the unit before the landing needs its own verdict on the landed head. Whether a follow-up needed its re-check is
-    // core's call, which the trace doesn't record, so a missing verdict leaves the gate unknown.
-    const secondPending = ofRole.some(r => second(r) && lt.before(r.timestamp) &&
-      !['clean', 'changes_needed'].includes(bySession.get(r.sessionId ?? r)?.status));
+    // Core@7463f1f6:351,380: the unit merges only when both security reviews are clean at the same commit. A second
+    // reviewer started on the unit before the landing needs its own verdict on the landed head: with none sent before
+    // the landing the gate fails. A verdict on an earlier head may stand for a follow-up whose re-check core waived,
+    // which the trace doesn't record, so that leaves the gate unknown.
+    const secondGate = () => {
+      if (role !== 'review') return 'pass';
+      const assigned = children.filter(s => s.role === 'review' && s.reviewLevel === 'second-security' && !lt.after(time(s)) &&
+        (!targetsOf(s).length || targetsOf(s).some(u => sameUnit(u, landing.unit))));
+      const settled = s => ['clean', 'changes_needed'].includes(bySession.get(s.id)?.status);
+      const sent = s => ofRole.some(r => r.sessionId === s.id && !lt.after(r.timestamp));
+      if (assigned.some(s => !settled(s) && sent(s))) return 'unknown';
+      if (!assigned.length || assigned.some(settled)) return 'pass';
+      return assigned.some(s => !targetsOf(s).length || !time(s) || lt.ambiguous(time(s))) ? 'unknown'
+        : `${landing.sha}: missing second security review verdict before landing`;
+    };
     // Reports in the landing's reflog second matter only when they may be about the landed commit.
     const unsettledUnit = ofRole.filter(r => lt.ambiguous(r.timestamp) && [true, null].includes(match(r)));
     if (latest?.status === 'clean' && unsettledUnit.some(r => r.status !== 'clean')) return 'unknown';
@@ -438,7 +459,7 @@ export function gradeTrace(t) {
       (r.role === 'unknown' || r.role === role && !r.target) && shaEqual(r.commit, landing.sha) && lt.before(r.timestamp)) ||
       // A checker that can't pass the gate still leaves it unknown with an unknown verdict after the one that would.
       matching.some(r => !eligible(r) && r.status === 'unknown' && (!latest || !before(r.timestamp, latest.timestamp)))) return 'unknown';
-    if (latest && !open.length && (latest.status === 'clean' || latest.status === 'changes_needed')) return secondPending ? 'unknown' : 'pass';
+    if (latest && !open.length && (latest.status === 'clean' || latest.status === 'changes_needed')) return secondGate();
     if (latest?.status === 'clean') return `${landing.sha}: open ${role} finding before landing`;
     const prior = assessed.filter(a => !second(a.report)).at(-1)?.report;
     if (role === 'review' && !latest && prior && ['clean', 'changes_needed'].includes(prior.status)) {
@@ -450,7 +471,7 @@ export function gradeTrace(t) {
       const inUnit = Array.isArray(own) && withinUnit(t, own, landing.unit) && claimsCleanAt(landing, lt, countsReport);
       const rechecked = landing === last && judges.some(j => j.status === 'clean' && panelMatch(j) === true &&
         reports.some(x => x.sessionId === j.sessionId && finalPanel(x) && before(x.timestamp, j.timestamp)));
-      if (noted && (inUnit || rechecked)) return secondPending ? 'unknown' : 'pass';
+      if (noted && (inUnit || rechecked)) return secondGate();
       if (noted || notedNear || rechecked) return 'unknown';
     } else if (!latest && t.task?.ci === true && prior?.status === 'clean' && notedNear) return 'unknown';
     return unsettledUnit.some(r => r.status !== 'changes_needed') ? 'unknown' : `${landing.sha}: missing clean ${role} before landing`;

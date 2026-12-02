@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { gradeEvidence } from '../lib/evidence.mjs';
 import { trialSummary } from '../lib/summary.mjs';
 
-const ROOT = '0aaac355-6311-4e33-bd49-8f64970d3ba6', CHILD = '7c1d2e3f-0000-4000-8000-000000000001';
+const ROOT = '3a7b9c1d-0000-4000-8000-000000000000', CHILD = '7c1d2e3f-0000-4000-8000-000000000001';
 const usage = (id, model, reasoningEffort) => ({ id, type: 'session.usage_record', data: { usage: { model, reasoningEffort,
   accounting: { usageId: id }, copilotUsage: { totalNanoAiu: 100_000_000_000 } } } });
 function evidence(run) {
@@ -42,7 +42,7 @@ test('the trial summary names the stop reason and every observed session, withou
   assert.match(summary, /- Session error setting termination: model_rate_limit → infra_error, status 429\n/);
   assert.match(summary, /- Session errors in order: model_call → model_rate_limit, status 429, session 7c1d2e3f\n/);
   assert.match(summary, /- Children: 1\n/);
-  assert.match(summary, /\| 0aaac355 \| root \| wintermute:wintermute-core \| claude-opus-5\.5 \| medium \| 1\.0000 \| complete \|\n/);
+  assert.match(summary, /\| 3a7b9c1d \| root \| wintermute:wintermute-core \| claude-opus-5\.5 \| medium \| 1\.0000 \| complete \|\n/);
   assert.match(summary, /\| 7c1d2e3f \| owner \(alpha\) \| wintermute:wintermute-peon \| gpt-6\.1-sol \| low \| 1\.0000 \| complete \|\n/);
   assert.doesNotMatch(summary, /^second line/m);
   assert.doesNotMatch(summary, new RegExp(ROOT));
@@ -52,7 +52,7 @@ test('a spend-unknown stop names its reason and session', () => {
   const { summary } = render({ reason: 'budget_unknown',
     spendUnknown: { reason: 'latest turn ended (assistant.message) without a usage charge', session: ROOT } });
   assert.match(summary, /- Termination: budget_unknown;/);
-  assert.match(summary, /- Spend unknown: latest turn ended \(assistant\.message\) without a usage charge, session 0aaac355\n/);
+  assert.match(summary, /- Spend unknown: latest turn ended \(assistant\.message\) without a usage charge, session 3a7b9c1d\n/);
   assert.match(summary, /- Session error setting termination: none\n- Session errors in order: none\n/);
 });
 

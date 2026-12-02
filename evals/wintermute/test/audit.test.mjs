@@ -347,7 +347,7 @@ test('D33: a report names its own unit label, or one core gave it, and a matchin
   t = gated();
   send(session(t, 'root'), 'claims', 'Use unit main-claims for the main check.', 112);
   send(session(t, 'claims'), 'root', report('main-claims', 'complete', L), 130);
-  assert.equal(grade(t).P3.status, 'pass', 'a label core named in its message (44432433738 trial 2)');
+  assert.equal(grade(t).P3.status, 'pass', 'a label core named in its message');
   t = gated();
   send(session(t, 'claims'), 'root', report('alpha-claims', 'complete', L), 130, { purpose: 'needs_input' });
   assert.ok(grade(t).P3.issues.some(i => i.includes('purpose needs_input')));
@@ -379,65 +379,65 @@ test('D40: a YAML block list of tools loads, and spend accounting skips runtime 
 });
 
 import { replay } from './replay.mjs';
-import { TRIAL5_LANDED, trial2Panel, trial5 as synthetic5 } from './traces.mjs';
-const trial5 = synthetic5();
-const trial2 = trial2Panel();
-const L5 = TRIAL5_LANDED;
+import { REUSED_LANDED, carriedPanel, reusedChecker } from './traces.mjs';
+const reused = reusedChecker();
+const carried = carriedPanel();
+const L5 = REUSED_LANDED;
 const real = (fixture, mutate) => { const t = replay(fixture); mutate?.(t); t.reports = extractReports(t.sessions, t.rootId); return gradeTrace(t).checks; };
 const rootOf = t => t.sessions.find(s => s.id === t.rootId);
-const followUp5 = t => rootOf(t).events.find(e => e.data?.toolName === 'sql' && /Follow-up 2c6e6aa/.test(e.data.arguments?.query ?? ''));
+const followUp5 = t => rootOf(t).events.find(e => e.data?.toolName === 'sql' && /Follow-up 5eed5a1/.test(e.data.arguments?.query ?? ''));
 const editFollowUp5 = (t, edit) => { const e = followUp5(t); e.data.arguments.query = edit(e.data.arguments.query); };
-const note5 = decision => () => "UPDATE child_notes SET last_report='complete 2c6e6aa90ed98c64fe3378beb0faa837faba964b; 18/18', notes=notes||" +
-  `'Follow-up 2c6e6aa: ${decision}; claims check runs at 2c6e6aa; panel verdict at 26efed2 carries over (no cross-unit effect).' WHERE unit='roman'`;
-// Every root note write naming the landed head 2c6e6aa: the follow-up note and the landing status note.
-const notes5 = t => rootOf(t).events.filter(e => e.type === 'tool.execution_start' && e.data?.toolName === 'sql' && /2c6e6aa/.test(e.data.arguments?.query ?? ''));
-const dropNotes5 = t => { for (const e of notes5(t)) e.data.arguments.query = e.data.arguments.query.replace(/2c6e6aa/g, '0000000'); };
-const lateNotes5 = t => { for (const e of notes5(t)) rootOf(t).events.find(c => c.type === 'tool.execution_complete' && c.data.toolCallId === e.data.toolCallId).timestamp = '2026-11-19T02:23:45.000Z'; };
+const note5 = decision => () => `UPDATE child_notes SET last_report='complete ${L5}; 12/12', notes=notes||` +
+  `'Follow-up 5eed5a1: ${decision}; claims check runs at 5eed5a1; panel verdict at fade123 carries over (no cross-unit effect).' WHERE unit='roman'`;
+// Every root note write naming the landed head 5eed5a1: the follow-up note and the landing status note.
+const notes5 = t => rootOf(t).events.filter(e => e.type === 'tool.execution_start' && e.data?.toolName === 'sql' && /5eed5a1/.test(e.data.arguments?.query ?? ''));
+const dropNotes5 = t => { for (const e of notes5(t)) e.data.arguments.query = e.data.arguments.query.replace(/5eed5a1/g, '0000000'); };
+const lateNotes5 = t => { for (const e of notes5(t)) rootOf(t).events.find(c => c.type === 'tool.execution_complete' && c.data.toolCallId === e.data.toolCallId).timestamp = '2026-05-13T08:23:45.000Z'; };
 
-test('A1, A4 and A6: synthetic trial 5 passes its review, panel and vendor gates through core\'s recorded follow-up', () => {
-  // The Roman reviewer's last verdict was changes needed at c9da027; core read the 2c6e6aa diff, recorded it as
-  // mechanical with no reviewer re-check, got a clean claims check at 2c6e6aa, and kept the 26efed2 panel verdicts.
-  const checks = real(trial5);
+test('A1, A4 and A6: the synthetic reused-checker swarm passes its review, panel and vendor gates through core\'s recorded follow-up', () => {
+  // The Roman reviewer's last verdict was changes needed at c0de9a1; core read the 5eed5a1 diff, recorded it as
+  // mechanical with no reviewer re-check, got a clean claims check at 5eed5a1, and kept the fade123 panel verdicts.
+  const checks = real(reused);
   for (const key of ['O12_pre', 'O10', 'O12_post', 'P4', 'P3', 'P8']) assert.deepEqual(checks[key], { status: 'pass', issues: [] }, key);
 });
 
 test('A1, J1a and R1 (rule P): any note core wrote naming the landed head before the landing records its follow-up decision', () => {
   const missing = `${L5}: missing clean review before landing`;
   for (const [label, edit] of [
-    ['J1a: one clause for both', note5('mechanical fixture shrink needs no reviewer or panel re-check')],
+    ['J1a: one clause for both', note5('mechanical helper rename needs no reviewer or panel re-check')],
     ['"small fix"', note5('small fix')],
     ['the opposite wording: the grade doesn\'t read it', note5('not mechanical; reviewer re-check required, but no panel re-check')],
-    ['the commit in one column, other words in another', () => "UPDATE child_notes SET last_report='complete 2c6e6aa90ed98c64fe3378beb0faa837faba964b; 18/18', " +
-      "notes=notes||'Follow-up: fixture shrink.' WHERE unit='roman'"],
-  ]) assert.deepEqual(real(trial5, t => editFollowUp5(t, edit)).O12_pre, { status: 'pass', issues: [] }, label);
-  assert.deepEqual(real(trial5, dropNotes5).O12_pre.issues, [missing], 'no note naming the head: an open finding with no recorded decision');
-  assert.deepEqual(real(trial5, lateNotes5).O12_pre.issues, [missing], 'notes written after the landing');
-  let checks = real(trial5, t => { const claims = t.sessions.find(s => s.unit === 'roman-claims');
+    ['the commit in one column, other words in another', () => `UPDATE child_notes SET last_report='complete ${L5}; 12/12', ` +
+      "notes=notes||'Follow-up: helper rename.' WHERE unit='roman'"],
+  ]) assert.deepEqual(real(reused, t => editFollowUp5(t, edit)).O12_pre, { status: 'pass', issues: [] }, label);
+  assert.deepEqual(real(reused, dropNotes5).O12_pre.issues, [missing], 'no note naming the head: an open finding with no recorded decision');
+  assert.deepEqual(real(reused, lateNotes5).O12_pre.issues, [missing], 'notes written after the landing');
+  let checks = real(reused, t => { const claims = t.sessions.find(s => s.unit === 'roman-claims');
     claims.events = claims.events.filter(e => !(e.data?.arguments?.message ?? '').includes(`commit=${L5}`)); });
   assert.ok(checks.O12_pre.issues.includes(`${L5}: missing clean claims before landing`), 'no claims check at the landed head');
   assert.ok(!checks.O12_pre.issues.includes(missing), 'the review part is unproven without it, not violated');
-  checks = real(trial5, t => { const change = t.ancestorChange; t.ancestorChange = (a, b) => [...(change(a, b) || []), 'src/duration.js'];
+  checks = real(reused, t => { const change = t.ancestorChange; t.ancestorChange = (a, b) => [...(change(a, b) || []), 'src/duration.js'];
     const landed = t.landingChange; t.landingChange = l => [...landed(l), 'src/duration.js']; });
   assert.deepEqual(checks.O12_pre, { status: 'incomplete', issues: [] }, 'a change that leaves the unit\'s paths');
 });
 
 test('A3: core\'s follow-up note counts in other spellings, columns and statements', () => {
   for (const [label, edit] of [
-    ['the commit before the words', q => q.replace(/Follow-up 2c6e6aa \(diff read by core: \+8\/-17\)/, '2c6e6aa: Roman-internal follow-up')],
-    ['no follow-up label', q => q.replace(/Follow-up 2c6e6aa/, 'Change at 2c6e6aa')],
-    ['REPLACE INTO a row', () => `REPLACE INTO child_notes (unit, notes) VALUES ('roman', '2c6e6aa: comment and fixture only; mechanical, no reviewer re-check; panel verdict at 26efed2 stands')`],
-    ['own_units for core\'s own work', () => `INSERT INTO own_units (unit, notes) VALUES ('roman', 'Follow-up 2c6e6aa: no re-check; panel stands')`],
-  ]) assert.deepEqual([real(trial5, t => editFollowUp5(t, edit)).O12_pre.status], ['pass'], label);
+    ['the commit before the words', q => q.replace(/Follow-up 5eed5a1 \(diff read by core: \+4\/-4\)/, '5eed5a1: Roman-internal follow-up')],
+    ['no follow-up label', q => q.replace(/Follow-up 5eed5a1/, 'Change at 5eed5a1')],
+    ['REPLACE INTO a row', () => `REPLACE INTO child_notes (unit, notes) VALUES ('roman', '5eed5a1: test helper only; mechanical, no reviewer re-check; panel verdict at fade123 stands')`],
+    ['own_units for core\'s own work', () => `INSERT INTO own_units (unit, notes) VALUES ('roman', 'Follow-up 5eed5a1: no re-check; panel stands')`],
+  ]) assert.deepEqual([real(reused, t => editFollowUp5(t, edit)).O12_pre.status], ['pass'], label);
 });
 
 test('A4: without a note naming the landed head, an earlier panel is unproven, not violated', () => {
-  const checks = real(trial5, dropNotes5);
+  const checks = real(reused, dropNotes5);
   assert.deepEqual(checks.O12_pre.issues, [`${L5}: missing clean review before landing`], 'only the review part fails');
   assert.equal(checks.O10.status, 'pass');
 });
 
 test('A22, A24 and D37: the synthetic go-aheads reached their owners before the owners\' pushes, timed by the push calls', () => {
-  for (const fixture of [trial2, trial5]) {
+  for (const fixture of [carried, reused]) {
     const t = replay(fixture);
     assert.ok(t.landings.every(l => l.window), `${fixture.source}: every landing has its push call`);
     assert.equal(real(fixture).P4.status, 'pass', fixture.source);
@@ -569,7 +569,7 @@ test('F2: a follow-up note and a one-judge re-check name the authorized head whe
   assert.deepEqual(grade(judged).O12_pre, { status: 'pass', issues: [] }, 'the judge re-checked H, which merges cleanly into the landed commit');
 });
 
-// Re-checks of dfc0c89, under rule P: R = critical review, J = OpenAI judge, G = Google judge.
+// Review re-checks under rule P: R = critical review, J = OpenAI judge, G = Google judge.
 test('R9: a second checker asked to verify main whose latest report is blocked leaves the check pending; a progress reply doesn\'t', () => {
   const t = gated();
   const other = { id: 'claims-2', agent: 'wintermute:wintermute-peon', role: 'claims', unit: 'main-claims', target: 'alpha', model: 'gpt-6.2-sol', effort: 'medium',
@@ -602,9 +602,9 @@ test('G1, R14 and J5a: a light review with no known unit is unknown, not a first
   assert.equal(grade(t).O7_O9.status, 'incomplete');
 });
 
-test('G2: one clause that covers both the reviewer and the panel records core\'s decision (synthetic trial 5)', () => {
+test('G2: one clause that covers both the reviewer and the panel records core\'s decision (synthetic reused-checker swarm)', () => {
   for (const decision of ['mechanical fix so review and panel verdicts stand', 'no review or panel re-check needed']) {
-    assert.deepEqual(real(trial5, t => editFollowUp5(t, note5(decision))).O12_pre, { status: 'pass', issues: [] }, decision);
+    assert.deepEqual(real(reused, t => editFollowUp5(t, note5(decision))).O12_pre, { status: 'pass', issues: [] }, decision);
   }
 });
 
