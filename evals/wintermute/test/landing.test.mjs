@@ -220,7 +220,7 @@ function fixture(t, { reportMerge = false, tamper = false, rebased = false, pane
     pluginVersion, pluginHash: 'a'.repeat(64), coreAgentSha256: createHash('sha256').update(coreAgent).digest('hex') } : { pluginVersion } });
   writeJSON('main-reflog.json', [{ old: seed, sha: duration, timestamp: at(4) }, { old: duration, sha: merge, timestamp: at(8) }]);
   return { dir, seed, roman, duration, merge, reviewed, git, ...extra,
-    load: options => loadEvidence(dir, smoke ? 'smoke' : 'roman-duration', tools, options) };
+    load: options => loadEvidence(dir, smoke ? 'smoke' : 'roman-duration', tools, { originGitDir: origin, ...options }) };
 }
 
 test('a conflicting third go-ahead is not merged and does not obscure the actual landing', t => {
@@ -463,12 +463,12 @@ function smokeTrial(t, trial, { graph = true, extraGrants = [] } = {}) {
   for (const c of trial.children) db.prepare('INSERT INTO children VALUES (?, ?, ?, ?, ?)').run(c.unit, c.session_id, c.branch, c.base_branch, c.outcome);
   for (const n of trial.childNotes) db.prepare('INSERT INTO child_notes VALUES (?, ?, ?)').run(n.unit, n.kind, n.reason);
   db.close();
-  if (graph) {
-    const gitDir = path.join(dir, 'origin-check.git');
+  const gitDir = graph ? path.join(dir, 'origin-check.git') : null;
+  if (gitDir) {
     execFileSync('git', ['init', '--quiet', '--bare', gitDir]);
     execFileSync('git', ['--git-dir', gitDir, 'fast-import', '--quiet'], { input: trial.history, stdio: ['pipe', 'pipe', 'pipe'] });
   }
-  return loadEvidence(dir, trial.task, {});
+  return loadEvidence(dir, trial.task, {}, { originGitDir: gitDir });
 }
 
 for (const trial of smokeP4) {

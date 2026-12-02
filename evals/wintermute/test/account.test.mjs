@@ -54,7 +54,7 @@ test('the client ID is pinned to the exact App version and an uncovered App fail
 test('an App 1.4.2 account-gate failure grades as one: infrastructure, selection incomplete, no violation', () => {
   const gate = accountGate(readWsFrames(firstTrial));
   assert.deepEqual(gate, { status: 'failed', issues: ['invalid_token'], authRequired: true, sessionRefused: true, account: null });
-  const evidence = loadEvidence(firstTrial, 'smoke', { core: ['create_session'], peon: ['bash'] });
+  const evidence = loadEvidence(firstTrial, 'smoke', { core: ['create_session'], peon: ['bash'] }, { originGitDir: null });
   const hidden = JSON.parse(fs.readFileSync(path.join(firstTrial, 'hidden.json'), 'utf8'));
   const result = gradeEvidence(evidence, hidden, evidence.run.identity, 1);
   assert.equal(result.status, 'infra_error');
@@ -76,7 +76,7 @@ test('an App 1.4.2 account-gate failure grades as one: infrastructure, selection
 
 test('an early auth issue cannot relabel a run with prompt, timeout or child evidence, and the summary keeps its invariants', () => {
   // Review repro M2: the same gate frames, but a partial archive whose root event log is missing.
-  const evidence = loadEvidence(firstTrial, 'smoke', { core: ['create_session'], peon: ['bash'] });
+  const evidence = loadEvidence(firstTrial, 'smoke', { core: ['create_session'], peon: ['bash'] }, { originGitDir: null });
   assert.equal(evidence.accountGate.status, 'failed');
   const hidden = { passed: false, pass: 0, tests: 2 };
   const timedOut = { ...evidence, rootId: 'root', sessions: [{ id: 'root', agent: 'wintermute:wintermute-core', events: [] }],
