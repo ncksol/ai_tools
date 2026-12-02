@@ -15,7 +15,7 @@ const VENDORS = { opus: 'Anthropic', sonnet: 'Anthropic', sol: 'OpenAI', astra: 
 const VENDORS_1_10 = { opus: 'Anthropic', sonnet: 'Anthropic', sol: 'OpenAI', astra: 'OpenAI', terra: 'OpenAI',
   neon: 'Google', carbon: 'Google', hydrogen: 'Google', fable: 'Fable, its own vendor; not counted as Anthropic' };
 const PINNED_1_6 = 'pinned-1.6+';
-const PINNED_1_10 = 'pinned-1.10+';
+export const PINNED_1_10 = 'pinned-1.10+';
 
 // The Model and effort cell of each tier-table row, byte for byte, that tierOK encodes for each rule set. Rows from
 // core@a02804336f:145-156 (family) and a985f90e:157-168 (pinned; unchanged through 1.5.8 at a1c0c1a),

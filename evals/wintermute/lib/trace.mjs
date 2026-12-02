@@ -1,4 +1,4 @@
-import { family, vendor, tierOK, modelRules, modelPins, usesPinnedModels, claimsCheckers, tierDrift } from './policy.mjs';
+import { family, vendor, tierOK, modelRules, modelPins, usesPinnedModels, claimsCheckers, tierDrift, PINNED_1_10 } from './policy.mjs';
 export { family, vendor } from './policy.mjs';
 
 // Runtime 1.0.106 names the model in session.start as selectedModel.
@@ -222,10 +222,12 @@ export function gradeTrace(t) {
   const time = s => s.requestedAt ?? s.events.find(e => e.timestamp)?.timestamp;
   const targetsOf = s => s.targets ?? (s.target ? [s.target] : []);
   const reviewsOf = unit => children.filter(x => x.role === 'review' && targetsOf(x).some(u => sameUnit(u, unit)));
-  // A reviewer can be reused on other units (core@7463f1f6:350). Core assigns its initial unit, the one its base
-  // branch identifies, at creation; when it gave it a later unit is unrecorded (rule P: core's messages are free text),
-  // so that start lies between the reviewer's creation and its first report on the unit. A reviewer with no initial
-  // unit and one target is taken to have started on it at creation.
+  // From 1.10.0 a reviewer reused on other units (core@7463f1f6:350) counts from a start window on each. Core assigns
+  // its initial unit, the one its base branch identifies, at creation; when it gave it a later unit is unrecorded (rule
+  // P: core's messages are free text), so that start lies between the reviewer's creation and its first report on the
+  // unit. A reviewer with no initial unit and one target is taken to have started on it at creation. Earlier releases
+  // time every review from its creation, as they always have.
+  const windowed = rules === PINNED_1_10;
   const firstOn = (s, u) => (t.reports ?? []).filter(r => r.sessionId === s.id && r.timestamp && sameUnit(r.target, u))
     .map(r => r.timestamp).sort()[0];
   const startOn = (s, u) => (s.target ? sameUnit(s.target, u) : targetsOf(s).length === 1 && sameUnit(targetsOf(s)[0], u))
@@ -233,9 +235,11 @@ export function gradeTrace(t) {
   // Core@a02804336f:64,331,347: judges at the critical levels when a unit is critical. Criticality is never read from
   // wording (rule P): a unit is critical when its first review is a `Critical review:` row; a later critical review can
   // be a follow-up's (core:353). Otherwise judges at either level pass. A second security review (core@7463f1f6:351)
-  // runs beside or after a unit's first review, so it never makes that review a later one. Undefined: the start
-  // windows don't say which review came first.
-  const criticalUnit = u => {
+  // runs beside or after a unit's first review, so it never makes that review a later one. Undefined (1.10.0 only): the
+  // start windows don't say which review came first.
+  const criticalUnit = !windowed ? u => children.some(s => s.role === 'review' && s.reviewLevel === 'critical' &&
+    targetsOf(s).some(x => sameUnit(x, u)) && !reviewsOf(u).some(x => x !== s && x.reviewLevel !== 'second-security' &&
+      before(time(x), time(s)))) : u => {
     const first = reviewsOf(u).filter(x => x.reviewLevel !== 'second-security').map(x => ({ critical: x.reviewLevel === 'critical', ...startOn(x, u) }));
     const crit = first.filter(w => w.critical), rest = first.filter(w => !w.critical);
     if (!crit.length) return false;
@@ -274,13 +278,18 @@ export function gradeTrace(t) {
     const authorOf = u => authors.find(a => sameUnit(a.unit, u));
     const author = targets.length === 1 ? authorOf(targets[0]) : undefined;
     // A light review needs an earlier regular, critical or security review of each unit it reviewed (core@a02804336f:152),
-    // timed per unit by the light reviewer's first report on it. A fuller reviewer reused on the unit counts from its
-    // start window on it (startOn). An unknown unit or time proves neither.
+    // timed per unit by the light reviewer's first report on it. From 1.10.0 a fuller reviewer reused on the unit counts
+    // from its start window on it (startOn); before, from its creation. An unknown unit or time proves neither.
     const fuller = x => x !== s && x.role === 'review' && ['regular', 'critical', 'security'].includes(x.reviewLevel);
     const priorFor = u => {
       if (u === undefined) return undefined;
       const at = firstOn(s, u) ?? (targets.length === 1 ? time(s) : undefined);
       if (!at) return undefined;
+      if (!windowed) {
+        const earlier = (t.reports ?? []).some(r => r.role === 'review' && ['regular', 'critical', 'security'].includes(r.reviewLevel) &&
+          sameUnit(r.target, u) && before(r.timestamp, at)) || reviewsOf(u).filter(fuller).some(x => time(x) && before(time(x), at));
+        return earlier ? true : reviewsOf(u).filter(fuller).some(x => !time(x)) || children.some(x => fuller(x) && !targetsOf(x).length) ? undefined : false;
+      }
       const windows = reviewsOf(u).filter(fuller).map(x => startOn(x, u));
       const earlier = (t.reports ?? []).some(r => r.role === 'review' && ['regular', 'critical', 'security'].includes(r.reviewLevel) &&
         sameUnit(r.target, u) && before(r.timestamp, at)) || windows.some(w => before(w.hi, at));
