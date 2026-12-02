@@ -187,6 +187,11 @@ test('comparison verifies the newest numeric promotion byte-for-byte before usin
   const original = (_holdout, id) => { assert.equal(id, name); return candidate; };
   build(f, g, original);
   assert.equal(json(f, 'run.json').comparison.code, 'baseline_mismatch');
+  const sameLength = Buffer.from(candidate);
+  sameLength[sameLength.length - 1] = 0x20; // Replace the final newline with a space; the JSON value is unchanged.
+  fs.writeFileSync(path.join(dir, name), sameLength);
+  build(f, g, original);
+  assert.equal(json(f, 'run.json').comparison.code, 'baseline_mismatch');
   const invalid = Buffer.from(JSON.stringify({ ...JSON.parse(candidate), notes: marker }));
   fs.writeFileSync(path.join(dir, name), invalid);
   build(f, g, () => invalid);
