@@ -141,7 +141,9 @@ never mounted. It drops trial entries at the names only the host writes
 (`oracle.json`, `results.json`, `summary.md`, `MANIFEST.sha256`,
 `container.log`, `host-error.log`, `retired-heads.json`,
 `wintermute-core.agent.md` and `origin-check.git`). A link or special file
-anywhere else fails the attempt as an infrastructure error. The task's oracle
+anywhere else fails the attempt as an infrastructure error, and so does output
+over the import budget of 2 GiB or 100,000 entries, counted at the sizes the
+files claim (`IMPORT_LIMITS` in `lib/host-artifacts.mjs`). The task's oracle
 result (`oracle.json`), the logs and the grades are written only to that
 host-owned folder, which is the one retained, so no trial sees the oracle result,
 retries included. The trial has outbound model access; it is not a network-deny

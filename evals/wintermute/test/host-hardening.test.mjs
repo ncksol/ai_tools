@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { ROOT, taskConfig } from '../lib/tasks.mjs';
@@ -11,6 +11,7 @@ import { loadEvidence } from '../lib/evidence.mjs';
 import { attemptSpend } from '../lib/retry.mjs';
 import { TRIAL_TASK_FIELDS } from '../lib/launch.mjs';
 import { readImagePin, pinnedIds } from '../lib/image.mjs';
+import { IMPORT_LIMITS } from '../lib/host-artifacts.mjs';
 
 // The trial container owns everything it writes to /out. These cases plant what an agent could leave there and check
 // that the host process (run-host, grade) neither trusts nor writes through it. Docker is faked; nothing here needs it.
@@ -21,8 +22,9 @@ const CHECKOUT = execFileSync('git', ['-C', ROOT, 'rev-parse', '--show-toplevel'
 const TOOLS = { core: ['bash', 'send_session_message'], peon: ['bash', 'send_session_message'] };
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-// Fake docker: `run` copies FAKE_FIXTURE into /out. When FAKE_RUNNING names the attempt, the CLI returns while the
-// container keeps running (as after a client timeout) and keeps watching /out for the oracle result.
+// Fake docker: `run` copies FAKE_FIXTURE into /out, then adds a sparse file of FAKE_SPARSE bytes if set. When
+// FAKE_RUNNING names the attempt, the CLI returns while the container keeps running (as after a client timeout) and
+// keeps watching /out for the oracle result.
 const FAKE_DOCKER = `#!/usr/bin/env node
 const fs = require('node:fs'), path = require('node:path'), { spawn } = require('node:child_process');
 const args = process.argv.slice(2), state = process.env.FAKE_STATE;
@@ -39,6 +41,10 @@ const out = mount(':/out:rw'), config = JSON.parse(fs.readFileSync(path.join(mou
 const name = args[args.indexOf('--name') + 1];
 fs.writeFileSync(path.join(state, 'config-' + config.attempt + '.json'), JSON.stringify(config));
 fs.cpSync(process.env.FAKE_FIXTURE, out, { recursive: true, verbatimSymlinks: true });
+if (process.env.FAKE_SPARSE) {
+  fs.writeFileSync(path.join(out, 'sparse.log'), '');
+  fs.truncateSync(path.join(out, 'sparse.log'), Number(process.env.FAKE_SPARSE));
+}
 if (process.env.FAKE_RUNNING === String(config.attempt)) {
   fs.writeFileSync(path.join(state, 'running-' + name), '');
   spawn(process.execPath, [process.env.FAKE_WATCHER, out, path.join(state, 'oracle-seen-' + config.attempt),
@@ -167,7 +173,7 @@ function withHost(check) {
       const root = path.join(tmp, 'results');
       let runs = 0;
       const host = (fixture, extra = {}) => {
-        const runId = String(41000 + ++runs);
+        const runId = extra.GITHUB_RUN_ID ?? String(41000 + ++runs);
         const env = { ...process.env, PATH: `${tmp}:${process.env.PATH}`, FAKE_STATE: state, FAKE_FIXTURE: fixture,
           FAKE_WATCHER: path.join(tmp, 'watcher.js'), COPILOT_EVAL_PAT: PAT, AI_TOOLS_REF: git('rev-parse', 'HEAD'),
           PLUGIN_SOURCE: src, EVAL_RESULTS_ROOT: root, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: '1', GITHUB_OUTPUT: '',
@@ -324,19 +330,33 @@ test('retained results are refused anywhere in the public checkout, including th
   const link = path.join(tmp, 'checkout-link');
   fs.symlinkSync(CHECKOUT, link);
   const kitMode = fs.statSync(ROOT).mode;
+  // Folders a failed guard could create inside the real checkout. Only ones that did not exist before the run are
+  // removed afterwards; the run ids are random so they never name a folder someone already has there.
   const created = [];
   try {
     for (const root of [ROOT, path.join(ROOT, `results-${randomUUID()}`), path.join(CHECKOUT, `results-${randomUUID()}`),
       path.join(link, `results-${randomUUID()}`)]) {
-      const { run, runId } = host(dir, { EVAL_RESULTS_ROOT: root });
-      created.push(root === ROOT ? path.join(ROOT, `${runId}-1`) : path.join(fs.realpathSync(path.dirname(root)), path.basename(root)));
+      const runId = String(randomInt(1e12, 2 ** 47));
+      const target = root === ROOT ? path.join(ROOT, `${runId}-1`) : path.join(fs.realpathSync(path.dirname(root)), path.basename(root));
+      assert.equal(fs.existsSync(target), false, `${target} already exists; not running the host over it`);
+      created.push(target);
+      const { run } = host(dir, { EVAL_RESULTS_ROOT: root, GITHUB_RUN_ID: runId });
       assert.notEqual(run.status, 0, `results were retained at ${root}`);
       assert.match(run.stderr, /Retained results must be outside the public checkout/);
-      assert.equal(fs.existsSync(created.at(-1)), false);
+      assert.equal(fs.existsSync(target), false);
       assert.equal(fs.statSync(ROOT).mode, kitMode, 'the host changed the kit folder mode');
     }
   } finally {
     for (const dir of created) fs.rmSync(dir, { recursive: true, force: true });
     fs.chmodSync(ROOT, kitMode & 0o7777);
   }
+}));
+
+test('trial output over the host import budget is an infrastructure failure and nothing of it is retained', () => withHost(({ host, fixture }) => {
+  const { run, trialDir, result, read } = host(infraFixture(fixture('budget')), { FAKE_SPARSE: String(IMPORT_LIMITS.bytes + 1) });
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(result().status, 'infra_error');
+  assert.match(read('host-error.log'), /import budget/);
+  assert.equal(fs.existsSync(path.join(trialDir(), 'sparse.log')), false);
+  assert.equal(fs.existsSync(path.join(trialDir(), 'run-result.json')), false, 'output over the budget was retained');
 }));
