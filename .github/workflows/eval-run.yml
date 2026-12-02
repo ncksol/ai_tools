@@ -4,9 +4,13 @@ name: eval-run
 # pinned by full SHA. The holdout's GITHUB_TOKEN and runners run it. Logic lives in tested scripts under
 # evals/wintermute/; this file only wires them. README: evals/wintermute/README.md, "eval-run".
 #
-# Trust: the gate and report jobs run pinned code only and never check out `sha`. The run job checks out `sha`, but
-# its code runs only inside the trial and verifier containers. The run job never sees AI_TOOLS_COMMENT_PAT, and the
+# Trust: the gate, report and reject jobs run pinned code only and never check out `sha`. The run job checks out `sha`,
+# but its code runs only inside the trial and verifier containers. The run job never sees AI_TOOLS_COMMENT_PAT, and the
 # report job reads the run job's records as untrusted data.
+#
+# Three endings: accepted (run, then report: results branch and comment); an input rejected by a proven pin (reject:
+# only a comment, no holdout access); a rejected pin or a gate error (the gate job fails, with the code in its summary,
+# and no other job runs).
 
 on:
   workflow_call:
@@ -56,6 +60,7 @@ jobs:
     outputs:
       ok: ${{ steps.gate.outputs.ok }}
       code: ${{ steps.gate.outputs.code }}
+      reject: ${{ steps.gate.outputs.reject }}
       matrix: ${{ steps.gate.outputs.matrix }}
       gate: ${{ steps.gate.outputs.gate }}
     steps:
@@ -226,7 +231,7 @@ jobs:
 
   report:
     needs: [gate, run]
-    if: always()
+    if: ${{ always() && needs.gate.outputs.ok == 'true' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     permissions:
@@ -235,12 +240,6 @@ jobs:
       EVAL_GATE: ${{ needs.gate.outputs.gate }}
       EVAL_GATE_RESULT: ${{ needs.gate.result }}
       EVAL_RUN_RESULT: ${{ needs.run.result }}
-      EVAL_INPUT_SHA: ${{ inputs.sha }}
-      EVAL_INPUT_PR: ${{ inputs.pr }}
-      EVAL_INPUT_MODE: ${{ inputs.mode }}
-      EVAL_INPUT_TASKS: ${{ inputs.tasks }}
-      EVAL_INPUT_TRIALS: ${{ inputs.trials }}
-      EVAL_INPUT_BASELINE: ${{ inputs.baseline }}
       EVAL_HOLDOUT_SHA: ${{ github.sha }}
       EVAL_HOLDOUT_REPO: ${{ github.repository }}
       EVAL_RUN_ID: ${{ github.run_id }}
@@ -271,7 +270,6 @@ jobs:
         with:
           node-version: 22.23.5
       - name: Download the run records (untrusted)
-        if: needs.gate.outputs.ok == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: eval-records_${{ github.run_id }}_*
@@ -283,10 +281,56 @@ jobs:
           mkdir -p records
           node kit/evals/wintermute/scripts/report.mjs build --records records --holdout holdout --out report
       - name: Commit the record to the results branch
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ always() && steps.build.outcome == 'success' }}
         run: node kit/evals/wintermute/scripts/report.mjs publish --holdout holdout --out report
       - name: Post the comment
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ always() && steps.build.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.AI_TOOLS_COMMENT_PAT }}
         run: node kit/evals/wintermute/scripts/report.mjs comment --out report
+
+  # An input the proven pin rejected: one comment with the fixed code, and nothing else. Job permissions can't be
+  # conditional, so this is its own job with no permissions at all: its GITHUB_TOKEN can't read the holdout's contents
+  # or write anywhere, it checks out nothing from the holdout, downloads no artifact and fetches the pinned kit
+  # anonymously. The comment PAT appears only in the post step.
+  reject:
+    needs: gate
+    if: ${{ needs.gate.outputs.reject == 'true' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      EVAL_GATE: ${{ needs.gate.outputs.gate }}
+      EVAL_HOLDOUT_REPO: ${{ github.repository }}
+      EVAL_RUN_ID: ${{ github.run_id }}
+      EVAL_RUN_ATTEMPT: ${{ github.run_attempt }}
+      EVAL_SERVER_URL: ${{ github.server_url }}
+    steps:
+      - name: Set the pin
+        env:
+          PIN: ${{ job.workflow_sha }}
+        run: |
+          [[ "$PIN" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::job.workflow_sha is not a full SHA'; exit 1; }
+          echo "EVAL_PIN_SHA=$PIN" >> "$GITHUB_ENV"
+      - name: Fetch the pinned kit without a token
+        run: |
+          git init -q kit
+          git -C kit fetch -q --depth 1 --no-tags https://github.com/ncksol/ai_tools.git "$EVAL_PIN_SHA"
+          git -C kit checkout -q --detach FETCH_HEAD
+          [[ "$(git -C kit rev-parse HEAD)" == "$EVAL_PIN_SHA" ]]
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+      - name: Render the rejection
+        run: node kit/evals/wintermute/scripts/report.mjs reject --out report
+      - name: Post the comment
+        env:
+          GH_TOKEN: ${{ secrets.AI_TOOLS_COMMENT_PAT }}
+        run: node kit/evals/wintermute/scripts/report.mjs comment --out report
+      - name: End the run as rejected
+        if: ${{ always() }}
+        env:
+          CODE: ${{ needs.gate.outputs.code }}
+        run: |
+          echo "::error::eval-run rejected the input: $CODE"
+          exit 1

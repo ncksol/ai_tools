@@ -8,6 +8,11 @@ export const RUN_OUTCOMES = freeze(['invalid_input', 'pin_not_allowed', 'sha_not
   'network_check_failed', 'incomplete']);
 export const GATE_CODES = freeze(['accepted', 'invalid_input', 'pin_not_allowed', 'sha_not_allowed', 'head_mismatch',
   'baseline_not_allowed', 'gate_error']);
+
+// Gate rejections a proven pin decided: the reject job posts them. The other two end the run in the gate job's summary
+// only, with no comment, record, secret, write token or holdout access.
+export const REJECTION_CODES = freeze(['invalid_input', 'sha_not_allowed', 'head_mismatch', 'baseline_not_allowed']);
+export const SILENT_CODES = freeze(['pin_not_allowed', 'gate_error']);
 // A setup code means no trial ran in that job; the attempt list is empty.
 export const SETUP_OUTCOMES = freeze(['stage_failed', 'image_unavailable', 'image_mismatch', 'network_check_failed',
   'oracle_failed', 'host_error']);
@@ -39,7 +44,8 @@ export const CREDENTIAL_TYPES = freeze(['fine-grained-pat', 'absent']);
 export const INFRA_CLASSES = freeze(['account_gate']);
 
 export const SCHEMAS = freeze({ gate: 'wintermute-eval/gate@1', trial: 'wintermute-eval/trial@1',
-  check: 'wintermute-eval/check@1', run: 'wintermute-eval/run@1', baseline: 'wintermute-eval/baseline@1' });
+  check: 'wintermute-eval/check@1', run: 'wintermute-eval/run@1', baseline: 'wintermute-eval/baseline@1',
+  rejection: 'wintermute-eval/rejection@1' });
 
 export const PATTERNS = freeze({
   sha: /^[0-9a-f]{40}$/,
