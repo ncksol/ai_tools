@@ -156,14 +156,16 @@ jobs:
         run: node "$KIT/scripts/stage.mjs" --kit "$KIT" --source source/evals/wintermute --holdout holdout --facts "$FACTS"
       - name: Pull the pinned image by digest
         id: image
+        if: ${{ !cancelled() && (inputs.mode == 'check' || steps.stage.outcome == 'success') }}
         run: node "$KIT/scripts/image.mjs" pull --facts "$FACTS"
       - name: Apply and check the network rules
         id: network
+        if: ${{ !cancelled() && (inputs.mode == 'check' || (steps.stage.outcome == 'success' && steps.image.outcome == 'success')) }}
         run: node "$KIT/scripts/network.mjs" apply-and-check --facts "$FACTS"
       # Check mode carries on past a failed check so that one run reports every check; trials mode stops at the first.
       - name: Run the task oracles offline
         id: oracle
-        if: ${{ !cancelled() && steps.image.outcome == 'success' && (inputs.mode == 'check' || steps.network.outcome == 'success') }}
+        if: ${{ !cancelled() && steps.stage.outcome == 'success' && steps.image.outcome == 'success' && (inputs.mode == 'check' || steps.network.outcome == 'success') }}
         run: node "$KIT/scripts/run-record.mjs" oracle --facts "$FACTS"
       - name: Check the model credential's format
         id: secret
@@ -177,8 +179,8 @@ jobs:
         run: node "$KIT/scripts/memory-check.mjs" --facts "$FACTS"
       - name: Look for planted markers inside a trial container
         id: markers
-        if: ${{ !cancelled() && inputs.mode == 'check' && steps.image.outcome == 'success' }}
-        run: node "$KIT/scripts/marker-check.mjs" --facts "$FACTS"
+        if: ${{ !cancelled() && inputs.mode == 'check' && steps.stage.outcome == 'success' && steps.image.outcome == 'success' }}
+        run: node "$KIT/scripts/marker-check.mjs" --facts "$FACTS" --holdout holdout
       - name: Run a trial without the model credential
         id: plumbing
         if: ${{ !cancelled() && inputs.mode == 'check' && steps.network.outcome == 'success' && steps.oracle.outcome == 'success' }}
