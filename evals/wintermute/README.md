@@ -270,6 +270,31 @@ the private holdout's caller workflow starts (template: `holdout-caller.yml`).
 This section is being written in the step 3 PR of #163.
 
 <!-- report-section:start -->
+### Reports and baseline promotion
+
+The report job uses the pinned kit, not the commit under test. For each requested
+task and trial it takes the newest run attempt's record, checks its schema and
+commit IDs, and marks a missing or invalid record instead of falling back to an
+older success. The PR comment (or tracking issue comment for a run without a PR)
+shows the outcome, counts, timing and cost, plus the private run link. It never
+includes verifier output, agent notes or transcripts. Those stay in the
+holdout's seven-day artifacts; after expiry the run cannot be regraded.
+
+On the holdout's `results` branch, `runs/<run-id>-<run-attempt>.json` records the
+validated results. The job adds new paths only, using a fast-forward push. If a
+concurrent writer wins, it retries once; an existing path or a failed retry
+reports `results_push_failed` in the comment.
+
+For `baseline=true`, both commit IDs must be on `main`, and every requested
+trial must finish graded and credentialed. Otherwise the report says
+`baseline_incomplete`. A qualifying run also writes
+`candidates/<run-id>-<run-attempt>.json`. To promote it, commit those **exact
+bytes** to `baselines/` on holdout `main`, keeping the same filename. A trials
+run selects the newest promoted run ID and attempt. It refuses to compare if
+the candidate is missing, invalid, or differs by even one byte.
+
+An input rejected by a proven pin gets a fixed-code comment only: no holdout
+checkout, result or model call. An unproven pin or gate error gets no comment.
 <!-- report-section:end -->
 
 ## Result storage and retention
