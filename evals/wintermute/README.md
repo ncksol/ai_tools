@@ -12,8 +12,8 @@ different checkout instead.
 Hidden tests, reference solutions, baselines, results and transcripts are not in
 this repository. They are kept in a private holdout repository, and scored trials
 run only there. This directory holds the harness, scripts, task instructions and
-seeds, kickoff prompts, trace rules and one public, non-scored fixture task. The
-workflow that runs scored trials is not part of the kit yet.
+seeds, kickoff prompts, trace rules and one public, non-scored fixture task.
+Scored trials run through the `eval-run` workflow (see "eval-run").
 
 ## Layout
 
@@ -32,6 +32,9 @@ workflow that runs scored trials is not part of the kit yet.
   (`test/traces.mjs` and `test/synthetic.mjs`), never run archives.
   `test/fixtures/core-agent/` holds the core agent of each plugin release whose
   rules the grader encodes.
+- `holdout-caller.yml`: the template of the holdout's caller workflow, and
+  `eval-run.json`: the tracking issue that gets the comments of runs without a
+  PR (see "eval-run").
 
 ## Checks
 
@@ -87,6 +90,22 @@ unchanged and it fails with nothing to pin. Commit the printed pin as
 `test/fixtures/image-pin-1.6.0.json` for the tests. A new image changes
 the trial identity, so `compare` won't pair results across pins: record a new
 baseline on the new pin before you compare a candidate with it.
+
+`eval-run` gets the image from GHCR instead. A pin with a `registry` field
+(`repository` `ghcr.io/ncksol/wintermute-eval-base` and the image's `digest`)
+lets `node scripts/image.mjs pull` pull that digest anonymously, with an empty
+Docker config, tag it as the pin's tag and run the same config check; the
+digest must resolve to the pinned config through the pin's own bytes. A pin
+without `registry`, such as the 1.6.0 pin, ends every `eval-run` job
+`image_unavailable`. To publish an image, dispatch `eval-image`
+(`.github/workflows/eval-image.yml`) on `main`. It builds `eval-container/`
+from `main` with `--pull` and `--provenance=false` for linux/arm64, pushes the
+new tag `main-<first 12 hex digits of the commit>` (it fails rather than move an
+existing tag), and prints a pin from `node scripts/image.mjs pin-remote <tag>`,
+which reads the pushed index and manifest bytes and checks that they name the
+image it built. That pin has `registry` and no `backup`, and the job changes no
+pin: commit it as `image-pin.json` in a PR. The package must be public for the
+anonymous pull, which can't be undone.
 
 ## Model credential
 
@@ -265,9 +284,152 @@ Host paths, hidden tests and retained baselines are not mounted into trials.
 
 ## eval-run
 
-Scored runs use `.github/workflows/eval-run.yml`, a reusable workflow that only
-the private holdout's caller workflow starts (template: `holdout-caller.yml`).
-This section is being written in the step 3 PR of #163.
+Scored runs use `.github/workflows/eval-run.yml`, a reusable workflow
+(`workflow_call` only) that the private holdout's caller workflow starts. The
+run uses the holdout's runners and `GITHUB_TOKEN`. The workflow file and the kit
+come from the commit the caller pins (`job.workflow_sha`). The plugin and the
+task inputs come from the input `sha`. The workflow file only wires scripts under
+`scripts/` and `lib/`, which have unit tests.
+
+### Caller setup
+
+Copy `holdout-caller.yml` to `.github/workflows/eval.yml` in the holdout and
+replace `PIN_SHA` with the full `ai_tools` commit you have reviewed. It is
+`workflow_dispatch` only. Its inputs are `sha`, `pr` (the `ai_tools` PR whose
+head is `sha`, or empty for a commit on `main`), `mode` (`check` or `trials`),
+`tasks`, `trials` (1-5) and `baseline`. It runs one eval at a time
+(concurrency group `wintermute-eval`). Store two holdout repository secrets.
+The caller passes them by name, because `secrets: inherit` doesn't cross
+accounts:
+
+- `COPILOT_EVAL_PAT`: see "Model credential".
+- `AI_TOOLS_COMMENT_PAT`: a fine-grained PAT for `ncksol/ai_tools` only, with
+  Issues write.
+
+Caller-level `env` doesn't reach a reusable workflow, so everything goes in as
+inputs and secrets. In the holdout's Actions settings, allow only
+GitHub-authored actions and `ncksol/ai_tools` workflows. Every action
+`eval-run` and `eval-image` use is GitHub-authored and pinned by full SHA. To
+move the pin, read the hand-off (the new `main` SHA, the PRs since the old pin,
+and `git diff --name-only <old> <new> -- .github/workflows evals/wintermute`),
+then edit `PIN_SHA` in the browser. To test a PR that changes host code, pin
+its head after reading its diff, and pin `main` again after it merges.
+
+### Jobs and endings
+
+- **gate** (`scripts/gate.mjs`, `contents: read`, no secret) validates the
+  inputs and proves two commits, the pin first. Each commit must be on `main`
+  or be the current head of an open PR whose head repository is
+  `ncksol/ai_tools`. For `sha`, that PR is the one in `pr`; with `pr` set, the
+  PR rules apply even to a commit on `main`. "On `main`" is checked in a fresh
+  bare clone of `main`'s full history (`merge-base --is-ancestor`). It is not a
+  partial clone, so a fork commit can't be fetched by its SHA. "Head of an open
+  PR" is checked with the REST PR record and the branch's `ls-remote` head.
+  `baseline` needs `mode=trials`, no `pr`, and both commits on `main`. A
+  rejection comment, and the report of a run without `pr`, go to the
+  `trackingIssue` in `eval-run.json` at the pinned commit. While it is `null`,
+  those runs post no comment.
+- **run**: one matrix job per task and trial (`<task>_<trial>`), or one `check`
+  job. It runs only when the gate accepts the inputs. It has `contents: read`
+  and `COPILOT_EVAL_PAT`; it never sees `AI_TOOLS_COMMENT_PAT`. Jobs run one at
+  a time and time out at 180 minutes, so a trial's worst case (two attempts
+  that share one 45-minute cap, each with the host's 15-minute stop pad, plus
+  setup) fits the 6-hour job limit. A rerun of a failed job uses the same
+  pinned workflow. Its files are named by run id, run attempt, task, trial and
+  harness attempt.
+- **report**: see "Reports and baseline promotion" below.
+- **reject** (`permissions: {}`): for an input that a proven pin rejects
+  (`invalid_input`, `sha_not_allowed`, `head_mismatch`,
+  `baseline_not_allowed`). It fetches the pinned kit without a token, checks
+  out nothing from the holdout, downloads no artifact, and posts one comment
+  with the fixed code, the two SHAs and the run link. The run then fails.
+
+A pin that isn't proven (`pin_not_allowed`), or a gate that fails
+(`gate_error`), ends in the gate job. The code appears only in that job's
+summary, and no other job runs.
+
+### The run job
+
+The run job checks out the pinned kit, the input `sha` (only
+`ghcp/plugins/wintermute` and `evals/wintermute/tasks`) and the holdout's
+`tasks/`, all without persisted credentials. Then:
+
+1. `scripts/stage.mjs` builds each requested task in the pinned kit. The task
+   inputs come from `sha`, the hidden tests and solution from the holdout.
+   Links are refused. It records the hidden-file inventory digest and deletes
+   the holdout checkout, whether or not it succeeds.
+2. `scripts/image.mjs pull` pulls the pinned image by digest (see "Pinned eval
+   image").
+3. `scripts/network.mjs apply-and-check` applies and checks the network rules.
+4. `scripts/run-record.mjs oracle` runs each task's oracle in the pinned
+   image, offline.
+5. `scripts/run-host.mjs` runs the trial. `WINTERMUTE_EVAL_RUN=1` stops
+   `run-host` from running the verifier with host Node.
+6. The job records free disk where Docker keeps its images. It uploads the raw
+   evidence (results, transcripts and facts) as a private artifact kept for
+   7 days.
+7. `scripts/run-record.mjs build` writes the record.
+
+In `trials` mode, the first failed setup step stops the job, and the record
+gets that step's code: `stage_failed`, `image_unavailable`, `image_mismatch`,
+`network_check_failed` or `oracle_failed`. A run without `COPILOT_EVAL_PAT`
+ends `credential_missing` before any model call and never counts as a pass.
+
+The record is one small JSON file per job. It holds only numbers, fixed codes,
+task ids, SHAs and digests. `lib/run-record.mjs` copies a field only when the
+field matches its pattern, so no free text such as verifier output, agent notes
+or error messages gets in. The record is checked against the report job's own
+schema (`lib/report-schema.mjs`) before upload. A trial record whose rows fail
+that check or the 256 KiB limit becomes `host_error` with no rows. A record that
+still fails is not uploaded, and the report shows that key as missing.
+
+**Container limits.** The hosted `ubuntu-24.04-arm` runner has 2 CPUs and
+8 GB, so a trial container gets `--memory 5g --memory-swap 5g --cpus 2`, a 2 GB
+`/run/eval` tmpfs and a 512 MB shm (`TRIAL_LIMITS` in `lib/launch.mjs`). The
+tmpfs and shm pages count inside the 5 GB, and the equal swap limit stops
+swapping past it. Trial identity records CPUs and memory, so results from the
+old VM limits don't pair with these.
+
+**Network.** `lib/network.mjs` makes two chains for each of IPv4 and IPv6.
+`WM-EGRESS-CT` is jumped to from `DOCKER-USER` and covers containers.
+`WM-EGRESS-HOST` is jumped to from `OUTPUT` and covers the host job, which
+`DOCKER-USER` doesn't. Each chain allows DNS (UDP and TCP 53), outbound TCP 443
+and established traffic, and drops the rest. Instance metadata
+(169.254.169.254) is dropped. The platform address 168.63.129.16 is reachable
+for DNS only. IPv6 also allows neighbour and router discovery. The host chain
+allows loopback. After applying the chains, the script lists them and checks
+them rule by rule. It then probes from the host job and from a container of
+the pinned image (`IPV4_PROBES` and `IPV6_PROBES`). DNS must resolve through the
+system resolver and through 168.63.129.16, and HTTPS to `github.com` must
+connect. Ports 80 and 22 on `github.com`, metadata on port 80, and the platform
+address on ports 80 and 32526 must be blocked. With an IPv6 default route, the
+host also checks that IPv6 port 443 connects and port 80 is blocked; without
+one, the IPv6 rules are only checked in place. Any failure ends the job
+`network_check_failed` before a trial.
+
+**Check mode** (`mode=check`) runs no trial and makes no model call. It carries
+on past a failed check, so one run reports every check it can. A check whose
+inputs failed is `not_run`: the oracles, memory and marker checks need the
+image, and the plumbing run needs the network and the oracles. The checks are:
+
+- `image_pull`, `image_config` and `image_mismatch_refused` (a relabelled copy
+  of the image must fail the config check);
+- `network_host`, `network_container` and `network_ipv6`;
+- `memory`: `scripts/memory-check.mjs` fills a container with the trial limits,
+  tmpfs and shm included, until the cgroup kills it. It checks that the host
+  had no OOM kill and stayed responsive;
+- `markers`: `scripts/marker-check.mjs` plants synthetic markers in the staged
+  hidden files, the oracle results and Docker's environment. It plants a control
+  marker in `/input`, then scans a trial container started with `run-host`'s own
+  Docker arguments. Only the control marker may be found. It also checks that
+  the checkouts' Git config holds no credential;
+- `oracle` for each task;
+- `credential_plumbing`: `run-host` without `COPILOT_EVAL_PAT` must end
+  `credential_missing`;
+- `disk` (at least 5 GiB free after the checks).
+
+The record also states whether `COPILOT_EVAL_PAT` is valid, invalid or absent
+in format; the value is never printed.
 
 <!-- report-section:start -->
 ### Reports and baseline promotion
