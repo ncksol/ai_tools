@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createApi, createGit, decide, matrixFor, parseInputs, postsRejection, readTrackingIssue, REPO } from '../lib/gate.mjs';
+import { createApi, createGit, decide, gateOutputs, matrixFor, parseInputs, postsRejection, readTrackingIssue, recheck, REPO }
+  from '../lib/gate.mjs';
 import { GATE_CODES, REJECTION_CODES, SILENT_CODES } from '../lib/eval-run-codes.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -35,8 +36,10 @@ test.after(() => fs.rmSync(R.dir, { recursive: true, force: true }));
 const pull = (number, sha, { ref = 'feature', state = 'open', repo = REPO } = {}) =>
   ({ number, state, head: { sha, ref, repo: repo === null ? null : { full_name: repo } } });
 
-// A stub of the REST reads the gate makes: GET /repos/ncksol/ai_tools/pulls/<n> and the open PR list.
-function api({ pulls = [], open = pulls.filter(p => p.state === 'open'), fail = null } = {}) {
+// A stub of the REST reads the gate makes: GET /repos/ncksol/ai_tools/pulls/<n>, and the PRs associated with a commit
+// (GET /repos/ncksol/ai_tools/commits/<sha>/pulls), which for a commit off main lists its open and merged PRs.
+// `associated` overrides that list; a commit it has no entry for gets `unknown` (422, as for a SHA GitHub doesn't know).
+function api({ pulls = [], associated = null, unknown = [], fail = null } = {}) {
   const calls = [];
   const fn = async route => {
     calls.push(route);
@@ -46,8 +49,12 @@ function api({ pulls = [], open = pulls.filter(p => p.state === 'open'), fail = 
       const found = pulls.find(p => p.number === Number(one[1]));
       return found ? { status: 200, body: found } : { status: 404, body: null };
     }
-    const list = route.match(/^\/repos\/ncksol\/ai_tools\/pulls\?state=open&per_page=100&page=(\d+)$/);
-    if (list) return { status: 200, body: Number(list[1]) === 1 ? open : [] };
+    const list = route.match(/^\/repos\/ncksol\/ai_tools\/commits\/([0-9a-f]{40})\/pulls\?per_page=100&page=(\d+)$/);
+    if (list) {
+      if (unknown.includes(list[1])) return { status: 422, body: null };
+      const all = associated ? associated(list[1]) : pulls.filter(p => p.head.sha === list[1]);
+      return { status: 200, body: all.slice((Number(list[2]) - 1) * 100, Number(list[2]) * 100) };
+    }
     throw new Error(`unexpected route ${route}`);
   };
   fn.calls = calls;
@@ -75,7 +82,8 @@ test('parseInputs keeps each valid input and nulls each invalid one without echo
     EVAL_INPUT_SHA: ['', R.main1.slice(0, 39), R.main1.toUpperCase(), `${R.main1}\n`],
     EVAL_INPUT_PR: ['0', '-1', '1.5', 'abc', '1234567890'],
     EVAL_INPUT_MODE: ['', 'Check', 'scored'],
-    EVAL_INPUT_TASKS: ['', 'fixture', 'smoke,smoke', 'Smoke', '../x', 'a,b,c,d,e,f,g,h,i,j,k', 'smoke,'],
+    EVAL_INPUT_TASKS: ['', 'fixture', 'smoke,smoke', 'Smoke', '../x', 'a,b,c,d,e,f,g,h,i,j,k', 'smoke,', 'a--b', 'a-', '-a',
+      'a'.repeat(64), 'smoke, smoke'],
     EVAL_INPUT_TRIALS: ['0', '6', '', '1.0'],
     EVAL_INPUT_BASELINE: ['', 'TRUE', '1'],
   };
@@ -104,7 +112,7 @@ test('the pin is checked first: a rejected pin is silent and never reaches the P
     { EVAL_PIN_SHA: R.fork }, { EVAL_PIN_SHA: 'f'.repeat(40) }, { EVAL_PIN_SHA: '' }]) {
     // Invalid inputs and a PR number don't change the code: the pin isn't trusted to decide anything else.
     const { gate, matrix, stub } = await run({ ...overrides, EVAL_INPUT_MODE: 'bogus', EVAL_INPUT_PR: '5' },
-      { stub: api({ pulls: [pull(5, R.main1)] }) });
+      { stub: api({ pulls: [pull(5, R.main1)], unknown: ['f'.repeat(40)] }) });
     assert.equal(gate.code, 'pin_not_allowed', JSON.stringify(overrides));
     assert.equal(postsRejection(gate), false);
     assert.deepEqual(matrix, { include: [] });
@@ -121,6 +129,19 @@ test('a pin off main is proven only as the confirmed head of an open same-reposi
     const { gate } = await run({ EVAL_PIN_SHA: R.feature }, { stub: api({ pulls }) });
     assert.equal(gate.code, 'pin_not_allowed', JSON.stringify(pulls));
   }
+  // A PR that only contains the pin, with a later head, doesn't prove it.
+  const contains = await run({ EVAL_PIN_SHA: R.feature }, { stub: api({ associated: () => [pull(9, R.other, { ref: 'other' })] }) });
+  assert.equal(contains.gate.code, 'pin_not_allowed');
+});
+
+test('the pin lookup reads the PRs of the pin commit itself, through every page, with no cap on open PRs', async () => {
+  const many = Array.from({ length: 250 }, (_, i) => pull(1000 + i, R.feature, { state: i === 249 ? 'open' : 'closed' }));
+  const { gate, stub } = await run({ EVAL_PIN_SHA: R.feature }, { stub: api({ associated: () => many }) });
+  assert.equal(gate.code, 'accepted');
+  assert.equal(gate.pin.pr, 1249);
+  assert.deepEqual(stub.calls.filter(c => c.includes('/commits/')), [1, 2, 3].map(page =>
+    `/repos/ncksol/ai_tools/commits/${R.feature}/pulls?per_page=100&page=${page}`));
+  assert.ok(!stub.calls.some(c => c.includes('state=open')), 'the repository-wide open PR list is not read');
 });
 
 test('inputs rejected by a proven pin are posted, to the PR when it exists, else the tracking issue', async () => {
@@ -185,13 +206,62 @@ test('accepted runs carry the proofs, the keys and the matrix', async () => {
 
 test('an API failure propagates so that the script reports gate_error', async () => {
   await assert.rejects(run({ EVAL_INPUT_PR: '5' }, { stub: api({ fail: 'pulls/5' }) }));
-  await assert.rejects(run({ EVAL_PIN_SHA: R.feature }, { stub: api({ fail: 'state=open' }) }));
-  const responses = [new Response('{}', { status: 500 }), new Response('', { status: 404 }),
+  await assert.rejects(run({ EVAL_PIN_SHA: R.feature }, { stub: api({ fail: '/commits/' }) }));
+  const responses = [new Response('{}', { status: 500 }), new Response('', { status: 404 }), new Response('', { status: 422 }),
     new Response('{"number":1}', { status: 200 })];
   const real = createApi({ token: 't', fetchImpl: async () => responses.shift() });
   await assert.rejects(real('/x'));
   assert.deepEqual(await real('/x'), { status: 404, body: null });
+  assert.deepEqual(await real('/x'), { status: 422, body: null });
   assert.deepEqual(await real('/x'), { status: 200, body: { number: 1 } });
+});
+
+test('a token the API refuses is dropped once, and the read is repeated anonymously', async () => {
+  for (const refused of [401, 403]) {
+    const seen = [];
+    const responses = [new Response('', { status: refused }), new Response('{"number":2}', { status: 200 }),
+      new Response('{"number":3}', { status: 200 })];
+    const real = createApi({ token: 't', fetchImpl: async (url, { headers }) => { seen.push(headers.Authorization ?? null); return responses.shift(); } });
+    assert.deepEqual(await real('/a'), { status: 200, body: { number: 2 } });
+    assert.deepEqual(await real('/b'), { status: 200, body: { number: 3 } });
+    assert.deepEqual(seen, ['Bearer t', null, null], `${refused}: the anonymous retry, then no token`);
+  }
+  const anonymous = createApi({ token: '', fetchImpl: async () => new Response('', { status: 403 }) });
+  await assert.rejects(anonymous('/x'), /403/);
+});
+
+async function rechecked(overrides, { stub = api(), key = 'smoke_1', pinOnly = false } = {}) {
+  const git = createGit({ url: R.url });
+  try { return await recheck({ env: env(overrides), api: stub, git, key, pinOnly }); } finally { git.cleanup(); }
+}
+
+test('recheck repeats the whole decision before a run job uses the holdout or a secret', async () => {
+  assert.deepEqual(await rechecked({}), { ok: true, code: 'accepted' });
+  assert.deepEqual(await rechecked({}, { key: 'roman-duration_2' }), { ok: true, code: 'accepted' });
+  // A key the decision doesn't hold, such as one from an older matrix, is refused.
+  assert.deepEqual(await rechecked({}, { key: 'smoke_3' }), { ok: false, code: 'accepted' });
+  assert.deepEqual(await rechecked({ EVAL_INPUT_MODE: 'check' }, { key: 'check' }), { ok: true, code: 'accepted' });
+  // The PR moved on or closed since the gate ran: the queued or rerun job stops.
+  const moved = await rechecked({ EVAL_INPUT_SHA: R.feature, EVAL_INPUT_PR: '5' }, { stub: api({ pulls: [pull(5, R.other, { ref: 'other' })] }) });
+  assert.deepEqual(moved, { ok: false, code: 'head_mismatch' });
+  const closed = await rechecked({ EVAL_INPUT_SHA: R.feature, EVAL_INPUT_PR: '5' },
+    { stub: api({ pulls: [pull(5, R.feature, { state: 'closed' })] }) });
+  assert.deepEqual(closed, { ok: false, code: 'sha_not_allowed' });
+  // A pin that was a PR head and isn't any more.
+  const pinGone = await rechecked({ EVAL_PIN_SHA: R.feature }, { stub: api({ pulls: [pull(9, R.feature, { state: 'closed' })] }) });
+  assert.deepEqual(pinGone, { ok: false, code: 'pin_not_allowed' });
+});
+
+test('the pin-only recheck proves only the pin, for the report job', async () => {
+  // The input's PR has moved on, but the report never runs `sha`: only the pin decides.
+  const moved = await rechecked({ EVAL_INPUT_SHA: R.feature, EVAL_INPUT_PR: '5' },
+    { stub: api({ pulls: [pull(5, R.other, { ref: 'other' })] }), pinOnly: true });
+  assert.deepEqual(moved, { ok: true, code: 'accepted' });
+  const prPin = await rechecked({ EVAL_PIN_SHA: R.feature }, { stub: api({ pulls: [pull(9, R.feature)] }), pinOnly: true });
+  assert.deepEqual(prPin, { ok: true, code: 'accepted' });
+  for (const overrides of [{ EVAL_PIN_SHA: R.feature }, { EVAL_WORKFLOW_REPOSITORY: 'someone/ai_tools' }, { EVAL_PIN_SHA: '' }]) {
+    assert.deepEqual(await rechecked(overrides, { pinOnly: true }), { ok: false, code: 'pin_not_allowed' }, JSON.stringify(overrides));
+  }
 });
 
 test('codes: every gate code is accepted, posted or silent, and no code is both', () => {
@@ -224,12 +294,31 @@ test('scripts/gate.mjs writes the outputs and fails the job on a silent code', (
     const lines = Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map(l => {
       const at = l.indexOf('='); return [l.slice(0, at), l.slice(at + 1)];
     }));
-    assert.deepEqual(Object.keys(lines), ['ok', 'code', 'reject', 'matrix', 'gate']);
+    assert.deepEqual(Object.keys(lines), ['ok', 'code', 'reject', 'tasks', 'matrix', 'gate']);
+    assert.equal(lines.tasks, '');
     assert.equal(lines.ok, 'false');
     assert.equal(lines.code, 'pin_not_allowed');
     assert.equal(lines.reject, 'false');
     assert.deepEqual(JSON.parse(lines.matrix), { include: [] });
     assert.equal(JSON.parse(lines.gate).code, 'pin_not_allowed');
     assert.match(fs.readFileSync(summary, 'utf8'), /pin_not_allowed/);
+    for (const args of [['recheck'], ['recheck', '--pin-only']]) {
+      const again = spawnSync(process.execPath, [path.join(KIT, 'scripts', 'gate.mjs'), ...args], { encoding: 'utf8',
+        env: { ...process.env, ...env({ EVAL_WORKFLOW_REPOSITORY: 'someone/ai_tools' }), EVAL_KEY: 'smoke_1',
+          GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GH_TOKEN: '' } });
+      assert.equal(again.status, 1, args.join(' '));
+      assert.match(again.stdout, /^Recheck( \(pin\))?: pin_not_allowed, refused$/m);
+    }
+    assert.equal(spawnSync(process.execPath, [path.join(KIT, 'scripts', 'gate.mjs'), 'bogus'], { encoding: 'utf8' }).status, 1);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the gate outputs the canonical task list the run job uses, and none when it refuses', async () => {
+  const accepted = await run({ EVAL_INPUT_TASKS: ' smoke ,roman-duration', EVAL_INPUT_MODE: 'check' });
+  assert.equal(accepted.gate.code, 'accepted');
+  const out = Object.fromEntries(gateOutputs(accepted).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+  assert.equal(out.tasks, 'smoke,roman-duration');
+  assert.equal(out.ok, 'true');
+  const refused = await run({ EVAL_INPUT_SHA: R.feature });
+  assert.equal(gateOutputs(refused).find(l => l.startsWith('tasks=')), 'tasks=');
 });

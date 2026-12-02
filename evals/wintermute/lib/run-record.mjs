@@ -4,7 +4,7 @@ import path from 'node:path';
 import { ATTEMPT_STATUSES, CHECK_NAMES, COST_STATUSES, CREDENTIAL_TYPES, IDENTITY_FIELDS, INFRA_CLASSES, PATTERNS,
   RECORD_LIMIT_BYTES, SCHEMAS, TERMINATIONS, TRACE_CHECK_STATUSES } from './eval-run-codes.mjs';
 import { validateCredential } from './security.mjs';
-import { readFact } from './run-facts.mjs';
+import { readFact, requestedTasks } from './run-facts.mjs';
 import { matches, validateRecord } from './report-schema.mjs';
 import { MIN_FREE_BYTES } from './run-checks.mjs';
 
@@ -135,20 +135,23 @@ function common(env, facts, outcomes) {
 
 // The record for one matrix job. `env` holds the job's trusted values (EVAL_RUN_ID, EVAL_RUN_ATTEMPT, EVAL_KEY,
 // EVAL_MODE, EVAL_TASKS, EVAL_INPUT_SHA, EVAL_PIN_SHA, EVAL_HOLDOUT_SHA, EVAL_BASELINE), `outcomes` the steps' outcomes.
+// EVAL_TASKS is the gate's canonical list. A failed recheck skips every protected step, so a trial ends host_error and
+// a check job check_failed.
 export function buildRecord({ env, facts, outcomes, resultsRoot, runner = runnerIdentity() }) {
   const image = readFact(facts, 'image'), disk = readFact(facts, 'disk');
   const evidence = state(outcomes.evidence, 'uploaded', 'failed');
   if (env.EVAL_MODE === 'check') {
     const network = readFact(facts, 'network'), memory = readFact(facts, 'memory'), markers = readFact(facts, 'markers');
     const oracle = readFact(facts, 'oracle'), secret = readFact(facts, 'secret'), plumbing = readFact(facts, 'plumbing');
-    const tasks = String(env.EVAL_TASKS).split(',');
+    const tasks = requestedTasks(env.EVAL_TASKS);
     const pulled = stepRan(outcomes.image) && image && image.failure !== 'image_unavailable';
     // One network step makes three checks; a failed step can still have passed some of them.
     const networkCheck = name => stepRan(outcomes.network) ? (network?.[name] === 'pass' ? 'pass' : 'fail') : 'not_run';
     const checks = {
       image_pull: stepRan(outcomes.image) ? (pulled ? 'pass' : 'fail') : 'not_run',
       image_config: pulled ? (image.failure === null ? 'pass' : 'fail') : 'not_run',
-      image_mismatch_refused: image?.mismatchRefused === true ? 'pass' : image?.mismatchRefused === false ? 'fail' : 'not_run',
+      image_mismatch_refused: !stepRan(outcomes.image) ? 'not_run' : image?.mismatchRefused === true ? 'pass'
+        : image?.mismatchRefused === false ? 'fail' : 'not_run',
       network_host: networkCheck('host'), network_container: networkCheck('container'), network_ipv6: networkCheck('ipv6'),
       memory: checkOf(outcomes.memory, memory?.passed), markers: checkOf(outcomes.markers, markers?.passed),
       oracle: checkOf(outcomes.oracle, oracle?.passed), credential_plumbing: checkOf(outcomes.plumbing, plumbing?.passed),
@@ -177,7 +180,7 @@ export const runnerIdentity = () => `${os.arch()}/${os.cpus().length}/${os.total
 // The record, checked as the report job will check it. A trial record whose rows don't validate falls back to its
 // setup code with no rows; a record that still fails is a bug, so the job uploads nothing and the key ends `missing`.
 export function checkedRecord(record, env) {
-  const tasks = String(env.EVAL_TASKS).split(',');
+  const tasks = requestedTasks(env.EVAL_TASKS);
   const gate = { inputs: { sha: env.EVAL_INPUT_SHA, mode: env.EVAL_MODE, tasks, baseline: env.EVAL_BASELINE === 'true' },
     keys: [env.EVAL_KEY] };
   const context = { gate, runId: env.EVAL_RUN_ID, runAttempt: Number(env.EVAL_RUN_ATTEMPT), pinSha: env.EVAL_PIN_SHA,

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { PATTERNS } from './eval-run-codes.mjs';
 
 // eval-run's run job steps leave small JSON facts in one private folder ($RUNNER_TEMP/eval-facts) for
 // scripts/run-record.mjs build. The folder is never mounted into a container; it goes into the raw-evidence artifact.
@@ -36,11 +37,9 @@ export function parseFlags(argv, names) {
   return flags;
 }
 
-// The requested task ids from EVAL_TASKS, as the gate accepted them.
+// The requested task ids from EVAL_TASKS: the gate's canonical list (comma-joined, no spaces), in its one grammar.
 export function requestedTasks(value = process.env.EVAL_TASKS) {
-  const tasks = String(value ?? '').split(',').map(t => t.trim()).filter(Boolean);
-  if (!tasks.length || tasks.some(t => !/^(?!fixture$)[a-z0-9]+(?:-[a-z0-9]+)*$/.test(t)) || new Set(tasks).size !== tasks.length) {
-    throw new Error('Invalid EVAL_TASKS');
-  }
+  const tasks = String(value ?? '').split(',');
+  if (!tasks.every(t => PATTERNS.task.test(t)) || new Set(tasks).size !== tasks.length) throw new Error('Invalid EVAL_TASKS');
   return tasks;
 }

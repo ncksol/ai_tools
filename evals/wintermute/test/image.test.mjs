@@ -6,8 +6,8 @@ import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { ROOT } from '../lib/tasks.mjs';
-import { readImagePin, verifyPinnedImage, pinnedIds, pinImage, readTarFiles, REGISTRY_REPOSITORY, pullPinned, mismatchRefused,
-  pinRemote } from '../lib/image.mjs';
+import { readImagePin, verifyPinnedImage, pinnedIds, pinImage, readTarFiles, REGISTRY_REPOSITORY, pullPinned, mismatchRefused, verifiedImageId,
+  pinRemote, tagFree } from '../lib/image.mjs';
 
 // The 1.6.0 baseline's pin (run 45023314517), kept as a fixture so that a new image-pin.json doesn't break these tests:
 // the runner's image is index ba9994f2, whose arm64 manifest 1d4575d9 names config e2c5e190; a restore from the backup
@@ -178,14 +178,21 @@ test('a registry pin must name the GHCR repository and a pinned digest that reso
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('eval-run pulls the registry digest, tags it with the pin tag and runs the config check', () => {
+test('eval-run pulls the registry digest, runs the config check, and only then tags it with the pin tag', () => {
   const ref = `${REGISTRY_REPOSITORY}@${INDEX}`;
   const ok = recorder();
   assert.deepEqual(pullPinned(REGISTERED, { docker: ok.docker, imageId: host(INDEX) }),
     { failure: null, digest: INDEX, config: BASELINE_CONFIG, id: INDEX, reason: null });
   assert.deepEqual(ok.calls, [['pull', '--platform', 'linux/arm64', ref], ['tag', ref, BASELINE.tag]]);
-  const mismatch = pullPinned(REGISTERED, { docker: recorder().docker, imageId: host(OLDER) });
+  // A refused image never gets the pin tag, so no later step can start it by that name.
+  const refused = recorder();
+  const mismatch = pullPinned(REGISTERED, { docker: refused.docker, imageId: host(OLDER) });
   assert.equal(mismatch.failure, 'image_mismatch');
+  assert.equal(mismatch.id, null);
+  assert.deepEqual(refused.calls, [['pull', '--platform', 'linux/arm64', ref]]);
+  // The tag must resolve to the image the check accepted.
+  const moved = pullPinned(REGISTERED, { docker: recorder().docker, imageId: name => name === ref ? INDEX : OLDER });
+  assert.equal(moved.failure, 'image_mismatch');
   const down = pullPinned(REGISTERED, { docker: () => { throw Object.assign(new Error('x'), { stderr: 'denied: unauthorized\n' }); }, imageId: host(INDEX) });
   assert.deepEqual([down.failure, down.reason], ['image_unavailable', 'denied: unauthorized']);
   const none = recorder();
@@ -193,14 +200,26 @@ test('eval-run pulls the registry digest, tags it with the pin tag and runs the 
   assert.deepEqual(none.calls, []);
 });
 
+test('later check steps run only the image id the image step verified, checked again against the pin', () => {
+  const fact = { failure: null, id: INDEX };
+  assert.equal(verifiedImageId(fact, BASELINE, host(INDEX)), INDEX);
+  for (const bad of [null, { failure: 'image_mismatch', id: INDEX }, { failure: null, id: null }, { failure: null, id: BASELINE.tag },
+    { id: INDEX }]) {
+    assert.throws(() => verifiedImageId(bad, BASELINE, host(INDEX)), /No verified eval image/, JSON.stringify(bad));
+  }
+  assert.throws(() => verifiedImageId(fact, BASELINE, host(OLDER)), /is not the pinned eval image/);
+  assert.throws(() => verifiedImageId(fact, BASELINE, () => MANIFEST), /No verified eval image/);
+});
+
 test('the mismatch probe commits a relabelled copy, expects the config check to refuse it, and removes it', () => {
   const run = recorder(args => args[0] === 'create' ? 'cid\n' : '');
-  assert.equal(mismatchRefused(BASELINE, { docker: run.docker, imageId: host(OLDER), nonce: 'n1' }), true);
-  assert.deepEqual(run.calls, [['create', '--pull', 'never', '--label', 'wintermute-eval=1', BASELINE.tag, 'true'],
+  assert.equal(mismatchRefused(BASELINE, { image: INDEX, docker: run.docker, imageId: host(OLDER), nonce: 'n1' }), true);
+  assert.deepEqual(run.calls, [['create', '--pull', 'never', '--label', 'wintermute-eval=1', INDEX, 'true'],
     ['commit', '--change', 'LABEL wintermute-eval-mismatch=n1', 'cid', 'wintermute-eval-mismatch:n1'],
     ['rm', '--force', 'cid'], ['image', 'rm', '--force', 'wintermute-eval-mismatch:n1']]);
-  assert.equal(mismatchRefused(BASELINE, { docker: recorder(() => 'cid').docker, imageId: host(INDEX), nonce: 'n2' }), false,
+  assert.equal(mismatchRefused(BASELINE, { image: INDEX, docker: recorder(() => 'cid').docker, imageId: host(INDEX), nonce: 'n2' }), false,
     'a copy the check accepts is a failed probe');
+  assert.throws(() => mismatchRefused(BASELINE, { docker: recorder(() => 'cid').docker }), /verified image id/);
 });
 
 test('pin-remote pins a pushed tag from its raw manifests and checks it is the image built here', () => {
@@ -222,4 +241,18 @@ test('pin-remote pins a pushed tag from its raw manifests and checks it is the i
     imageId: host(INDEX) }), /don't hash to it/);
   assert.throws(() => pinRemote(tag, { platform: 'linux/amd64', docker: registry().docker, imageId: host(INDEX) }), /no single linux\/amd64/);
   assert.throws(() => pinRemote(tag, { platform: 'linux/arm64', docker: registry().docker, imageId: host(OLDER) }), /is not the pinned eval image/);
+});
+
+test('eval-image pushes a tag only after an authoritative not-found; any other lookup error stops it', () => {
+  const tag = `${REGISTRY_REPOSITORY}:main-0123456789ab`;
+  const failing = stderr => () => { throw Object.assign(new Error(`Command failed: docker manifest inspect ${tag}`), { stderr }); };
+  const run = recorder(() => '{}');
+  assert.equal(tagFree(tag, { docker: run.docker }), false);
+  assert.deepEqual(run.calls, [['manifest', 'inspect', tag]]);
+  for (const stderr of [`no such manifest: ${tag}\n`, 'manifest unknown: manifest unknown\n', 'name unknown: repository name not known to registry\n'])
+    assert.equal(tagFree(tag, { docker: failing(stderr) }), true, stderr);
+  for (const stderr of ['denied: denied\n', 'unauthorized: authentication required\n', 'Get "https://ghcr.io/v2/": net/http: TLS handshake timeout\n',
+    'received unexpected HTTP status: 503 Service Unavailable\n', ''])
+    assert.throws(() => tagFree(tag, { docker: failing(stderr) }), /Can't tell whether/, stderr);
+  assert.throws(() => tagFree(`${REGISTRY_REPOSITORY}:no such manifest`, { docker: failing('timeout\n') }), /Can't tell whether/);
 });

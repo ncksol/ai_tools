@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { freeBytes, dockerRootDir, hostOomLines, memoryPassed, makeMarkers, markerVerdict, gitConfigLeaks, MEMORY_FILL_SCRIPT }
+import { freeBytes, dockerRootDir, hostOomLines, memoryPassed, fillMilestones, makeMarkers, markerVerdict, gitConfigLeaks, MEMORY_FILL_SCRIPT }
   from '../lib/run-checks.mjs';
 
 const scanner = fileURLToPath(new URL('../lib/marker-scan.mjs', import.meta.url));
@@ -25,10 +25,15 @@ test('memory passes only on a cgroup kill with no host OOM and a responsive host
   const after = `${before}\n[2.0] Memory cgroup out of memory: Killed process 42 (node)\n[3.0] Out of memory: Killed process 7 (runner)`;
   assert.deepEqual(hostOomLines(before, after), ['[3.0] Out of memory: Killed process 7 (runner)']);
   assert.deepEqual(hostOomLines(before, `${before}\n[2.0] Memory cgroup out of memory: Killed process 42 (node)`), []);
-  assert.equal(memoryPassed({ oomKilled: true, hostOom: false, maxLagMs: 150 }), true);
-  for (const bad of [{ oomKilled: false, hostOom: false, maxLagMs: 150 }, { oomKilled: true, hostOom: true, maxLagMs: 150 },
-    { oomKilled: true, hostOom: false, maxLagMs: 2000 }, { oomKilled: true, hostOom: false, maxLagMs: null }]) {
-    assert.equal(memoryPassed(bad), false, JSON.stringify(bad));
+  const full = fillMilestones('tmpfs filled\nshm filled\n512 MiB allocated\n1024 MiB allocated\n');
+  assert.deepEqual(full, { tmpfsFilled: true, shmFilled: true, allocatedMiB: 1024 });
+  const good = { oomKilled: true, hostOom: false, maxLagMs: 150, ...full };
+  assert.equal(memoryPassed(good), true);
+  for (const bad of [{ oomKilled: false }, { hostOom: true }, { maxLagMs: 2000 }, { maxLagMs: null },
+    // A kill before the fill reached shm and the Buffers didn't exercise the limit.
+    fillMilestones('tmpfs filled\n'), fillMilestones('tmpfs filled\nshm filled\n'), fillMilestones(''),
+    fillMilestones('shm filled\n512 MiB allocated\n'), fillMilestones('512 MiB allocated\ntmpfs filled\nshm filled\n')]) {
+    assert.equal(memoryPassed({ ...good, ...bad }), false, JSON.stringify(bad));
   }
   // The fill is CommonJS for `node -e` in the image (parsed here, not run).
   assert.doesNotThrow(() => new Function('require', MEMORY_FILL_SCRIPT));

@@ -40,9 +40,23 @@ export function hostOomLines(before, after) {
   return String(after ?? '').split('\n').filter(l => !seen.has(l) && /Out of memory: Killed process/.test(l) &&
     !/Memory cgroup out of memory/i.test(l));
 }
+// How far the fill got, from its output: each milestone counts only after the one before it.
+export function fillMilestones(stdout) {
+  const result = { tmpfsFilled: false, shmFilled: false, allocatedMiB: 0 };
+  for (const line of String(stdout ?? '').split('\n').map(l => l.trim())) {
+    if (line === 'tmpfs filled') result.tmpfsFilled = true;
+    else if (line === 'shm filled' && result.tmpfsFilled) result.shmFilled = true;
+    else if (result.shmFilled && /^[1-9][0-9]{0,6} MiB allocated$/.test(line)) {
+      result.allocatedMiB = Math.max(result.allocatedMiB, Number(line.split(' ')[0]));
+    }
+  }
+  return result;
+}
 export const MAX_LAG_MS = 2000;
-export const memoryPassed = ({ oomKilled, hostOom, maxLagMs }) =>
-  oomKilled === true && hostOom === false && Number.isFinite(maxLagMs) && maxLagMs < MAX_LAG_MS;
+// A pass needs the cgroup kill after the fill filled the tmpfs and shm and then allocated Buffers on top.
+export const memoryPassed = ({ oomKilled, hostOom, maxLagMs, tmpfsFilled, shmFilled, allocatedMiB }) =>
+  oomKilled === true && hostOom === false && Number.isFinite(maxLagMs) && maxLagMs < MAX_LAG_MS &&
+  tmpfsFilled === true && shmFilled === true && Number.isInteger(allocatedMiB) && allocatedMiB > 0;
 
 // One random marker per name. The scan inside the container must find `control` (planted in /input) and nothing else.
 export function makeMarkers(names) {

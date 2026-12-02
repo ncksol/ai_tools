@@ -7,7 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { attemptRow, buildRecord, checkedRecord, secretState, setupOutcome, trialRows } from '../lib/run-record.mjs';
 import { validateRecord } from '../lib/report-schema.mjs';
-import { writeFact } from '../lib/run-facts.mjs';
+import { requestedTasks, writeFact } from '../lib/run-facts.mjs';
+import { parseInputs } from '../lib/gate.mjs';
 import { MIN_FREE_BYTES } from '../lib/run-checks.mjs';
 import { checkNames, environment, gate, holdoutSha, marker, pinSha, record, runId, scratch, sha } from './fixtures/report/synthetic.mjs';
 
@@ -124,6 +125,61 @@ test('a trial without valid rows ends on its first failed setup step', t => {
   const skipped = checkedRecord(buildRecord({ env, facts: w.facts, resultsRoot: w.results,
     outcomes: { ...ran, network: 'failure', oracle: 'skipped', trial: 'skipped' } }), env);
   assert.deepEqual([skipped.outcome, skipped.network, skipped.attempts], ['network_check_failed', 'fail', []]);
+
+  // A failed recheck skips every protected step: the trial is incomplete (host_error), and a check job runs no check
+  // but disk.
+  const none = { recheck: 'failure', stage: 'skipped', image: 'skipped', network: 'skipped', oracle: 'skipped', trial: 'skipped',
+    disk: 'success', evidence: 'success' };
+  const refused = checkedRecord(buildRecord({ env, facts: w.facts, resultsRoot: w.results, outcomes: none }), env);
+  assert.deepEqual([refused.outcome, refused.network, refused.attempts], ['host_error', 'not_run', []]);
+  const cenv = checkEnv(), check = checkedRecord(buildRecord({ env: cenv, facts: w.facts, resultsRoot: w.results, runner: 'arm64/4/16',
+    outcomes: { ...none, memory: 'skipped', markers: 'skipped', plumbing: 'skipped' } }), cenv);
+  assert.equal(check.outcome, 'check_failed');
+  assert.deepEqual(Object.entries(check.checks).filter(([, v]) => v !== 'not_run').map(([k]) => k), ['disk']);
+});
+
+test('the gate, staging, the oracle and the record share one task grammar and the gate\'s canonical list', t => {
+  const w = workspace(t);
+  for (const input of ['smoke, roman-duration', ' smoke ', 'a--b', 'a-', '-a', 'a'.repeat(63), 'a'.repeat(64), 'smoke,smoke', 'x1-y2,z']) {
+    const { tasks } = parseInputs({ EVAL_INPUT_TASKS: input }).inputs;
+    if (tasks === null) { assert.throws(() => requestedTasks(input), /Invalid EVAL_TASKS/, input); continue; }
+    // The run job gets the gate's list, comma-joined; every consumer reads the same ids from it.
+    assert.deepEqual(requestedTasks(tasks.join(',')), tasks, input);
+    const env = { ...checkEnv(), EVAL_TASKS: tasks.join(',') };
+    const built = checkedRecord(buildRecord({ env, facts: w.facts, resultsRoot: w.results, outcomes: ran, runner: 'arm64/4/16' }), env);
+    assert.deepEqual(Object.keys(built.oracle), tasks, input);
+  }
+  // Consumers don't trim: anything but the canonical list is refused before the record is built.
+  for (const raw of ['smoke, roman-duration', ' smoke', 'smoke,']) {
+    assert.throws(() => requestedTasks(raw), /Invalid EVAL_TASKS/, raw);
+    assert.throws(() => buildRecord({ env: { ...checkEnv(), EVAL_TASKS: raw }, facts: w.facts, resultsRoot: w.results, outcomes: ran }),
+      /Invalid EVAL_TASKS/, raw);
+  }
+});
+
+test('a check job saves its record, then fails when the outcome is check_failed', t => {
+  const w = workspace(t), out = path.join(w.dir, 'out');
+  writeFact(w.facts, 'disk', { freeBytes: MIN_FREE_BYTES - 1 });
+  const build = spawnSync(process.execPath, [path.join(ROOT, 'scripts/run-record.mjs'), 'build', '--facts', w.facts,
+    '--results', w.results, '--out', out], { env: { ...process.env, ...checkEnv(), EVAL_STEP_OUTCOMES: JSON.stringify(ran),
+    GITHUB_STEP_SUMMARY: '' }, encoding: 'utf8' });
+  assert.equal(build.status, 1, build.stderr);
+  const saved = JSON.parse(fs.readFileSync(path.join(out, 'record.json'), 'utf8'));
+  assert.deepEqual([saved.outcome, saved.checks.disk], ['check_failed', 'fail']);
+});
+
+test('the secret step gives the trial step only a state, never the value', t => {
+  const w = workspace(t);
+  for (const [value, state] of [[`github_pat_${'a'.repeat(75)}`, 'valid'], ['ghp_malformed_value', 'invalid'], ['', 'absent']]) {
+    const output = path.join(w.dir, `output-${state}`);
+    const run = spawnSync(process.execPath, [path.join(ROOT, 'scripts/run-record.mjs'), 'secret', '--facts', w.facts],
+      { env: { ...process.env, COPILOT_EVAL_PAT: value, GITHUB_OUTPUT: output }, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.readFileSync(output, 'utf8'), `state=${state}\n`);
+    const printed = run.stdout + run.stderr;
+    if (value) assert.ok(!printed.includes(value), state);
+    assert.equal(/^::warning::/m.test(printed), state === 'invalid', state);
+  }
 });
 
 test('attempt rows must form the retry sequence run-host writes', t => {

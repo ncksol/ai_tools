@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { stageTasks, hiddenDigest } from '../lib/stage.mjs';
+import { stageTasks, hiddenDigest, checkStagedLimits, TRIAL_CAPS } from '../lib/stage.mjs';
 
 const script = fileURLToPath(new URL('../scripts/stage.mjs', import.meta.url));
 const write = (file, text, mode = 0o644) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); fs.chmodSync(file, mode); };
@@ -63,12 +63,43 @@ test('a link, a missing hidden folder, a missing input or a failed validation fa
     ['no instruction', ({ source }) => fs.rmSync(path.join(source, 'tasks/alpha/instruction.md')), /has no instruction.md/],
     ['unknown task', () => {}, /not in the commit under test/, ['gamma']],
     ['validation', () => {}, /bad task/, ['alpha'], () => { throw new Error('bad task'); }],
+    // A linked parent is refused before anything under it is read.
+    ['linked source tasks', ({ source }) => relink(path.join(source, 'tasks')), /Only regular files/],
+    ['linked source task', ({ source }) => relink(path.join(source, 'tasks/alpha')), /Only regular files/],
+    ['linked holdout tasks', ({ holdout }) => relink(path.join(holdout, 'tasks')), /Only regular files/],
+    ['linked holdout task', ({ holdout }) => relink(path.join(holdout, 'tasks/alpha')), /Only regular files/],
+    ['linked hidden dir', ({ holdout }) => relink(path.join(holdout, 'tasks/alpha/tests')), /Only regular files/],
   ];
   for (const [label, damage, error, tasks = ['alpha'], validate = () => {}] of cases) {
     const dirs = tree(t);
     damage(dirs);
     assert.throws(() => stageTasks({ ...dirs, tasks, validate }), error, label);
     assert.equal(fs.existsSync(dirs.holdout), false, label);
+  }
+});
+
+// Moves a directory aside and leaves a link to it in its place.
+function relink(dir) {
+  const moved = `${dir}.real`;
+  fs.renameSync(dir, moved);
+  fs.symlinkSync(moved, dir);
+}
+
+test('a refused path is quoted, so a name cannot start a workflow command in the log', t => {
+  const dirs = tree(t);
+  fs.symlinkSync('/etc/passwd', path.join(dirs.holdout, 'tasks/alpha/tests/x\n::warning::injected'));
+  assert.throws(() => stageTasks({ ...dirs, tasks: ['alpha'], validate: () => {} }),
+    error => !error.message.includes('\n') && error.message.includes('"') && /Only regular files/.test(error.message));
+});
+
+test('staged task limits must be numbers within the user\'s per-trial caps', () => {
+  assert.deepEqual(TRIAL_CAPS, { timeoutSeconds: 2700, budgetUsd: 15 });
+  const ok = { timeout_seconds: 2700, budget_usd: 15 };
+  assert.equal(checkStagedLimits(ok), ok);
+  assert.doesNotThrow(() => checkStagedLimits({ timeout_seconds: 1, budget_usd: 0.5 }));
+  for (const bad of [{ timeout_seconds: '60' }, { timeout_seconds: 2701 }, { timeout_seconds: 0 }, { timeout_seconds: 60.5 },
+    { timeout_seconds: null }, { budget_usd: '15' }, { budget_usd: 15.01 }, { budget_usd: 0 }, { budget_usd: -1 }, { budget_usd: [1] }]) {
+    assert.throws(() => checkStagedLimits({ ...ok, ...bad }), /Invalid staged task limits/, JSON.stringify(bad));
   }
 });
 

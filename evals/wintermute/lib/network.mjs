@@ -1,9 +1,13 @@
 // eval-run's network rules (issue 163, "Network"): IPv4 and IPv6 allow DNS and outbound TCP 443 and drop the rest;
 // instance metadata (169.254.169.254) is dropped; the platform address 168.63.129.16 is reachable for DNS only.
-// DOCKER-USER covers containers but not the host job's own traffic, so the host gets its own chain from OUTPUT. Each
-// chain is ours alone, rebuilt in place, and jumped to from the first rule of its parent chain. Checks from the host
-// job and from a test container prove both before any trial.
-export const CHAINS = Object.freeze({ host: 'WM-EGRESS-HOST', container: 'WM-EGRESS-CT' });
+// DOCKER-USER covers containers but not the host job's own traffic, so the host gets its own chain from OUTPUT. Neither
+// covers a container's connections to the runner itself, which go through INPUT, so a third chain, jumped to only for
+// traffic from the trial bridge, allows replies and DNS there and drops the rest. Each chain is ours alone, rebuilt in
+// place, and jumped to from the first rule of its parent chain. Checks from the host job and from a test container
+// prove them before any trial.
+export const CHAINS = Object.freeze({ host: 'WM-EGRESS-HOST', container: 'WM-EGRESS-CT', bridge: 'WM-INPUT-CT' });
+// Trials run on Docker's default bridge (lib/launch.mjs); the gateway probe fails if this isn't its interface.
+export const BRIDGE = 'docker0';
 export const METADATA = '169.254.169.254';
 export const PLATFORM = '168.63.129.16';
 export const FAMILIES = Object.freeze({ ipv4: 'iptables', ipv6: 'ip6tables' });
@@ -16,6 +20,13 @@ export function chainRules(family, scope) {
   if (!FAMILIES[family] || !CHAINS[scope]) throw new Error(`Unknown network rule set ${family}/${scope}`);
   const rules = [];
   if (scope === 'host') rules.push(['-o', 'lo', '-j', 'RETURN']);
+  if (scope === 'bridge') {
+    if (family === 'ipv6') for (const type of ['133', '134', '135', '136']) rules.push(['-p', 'ipv6-icmp', '--icmpv6-type', type, '-j', 'RETURN']);
+    rules.push(['-m', 'conntrack', '--ctstate', 'RELATED,ESTABLISHED', '-j', 'RETURN']);
+    for (const [proto, port] of ALLOWED.filter(([, p]) => p === '53')) rules.push(['-p', proto, '--dport', port, '-j', 'RETURN']);
+    rules.push(['-j', 'DROP']);
+    return rules;
+  }
   if (family === 'ipv4') {
     rules.push(['-d', `${METADATA}/32`, '-j', 'DROP']);
     for (const [proto, port] of ALLOWED.filter(([, p]) => p === '53')) rules.push(['-d', `${PLATFORM}/32`, '-p', proto, '--dport', port, '-j', 'RETURN']);
@@ -44,20 +55,23 @@ export function normalizeRule(line) {
   }
   return out.join(' ');
 }
+// The arguments of the jump from a scope's parent chain: the bridge chain is entered only for the trial bridge.
+const jumpArgs = scope => scope === 'bridge' ? ['-i', BRIDGE, '-j', CHAINS.bridge] : ['-j', CHAINS[scope]];
 const appended = (listing, chain) => listing.split('\n').map(l => l.trim()).filter(l => l.startsWith(`-A ${chain} `))
   .map(normalizeRule);
 
 // True when `chainListing` (`-S <chain>`) holds exactly the expected rules and `parentListing` (`-S <parent>`) jumps
-// to the chain in its first rule.
+// to the chain in its first rule, scoped as applyRules adds it.
 export function verifyChain({ family, scope, parent, chainListing, parentListing }) {
   const chain = CHAINS[scope];
   const want = chainRules(family, scope).map(rule => normalizeRule(['-A', chain, ...rule].join(' ')));
   const have = appended(chainListing, chain);
   const first = appended(parentListing, parent)[0];
-  return have.length === want.length && have.every((rule, i) => rule === want[i]) && first === `-A ${parent} -j ${chain}`;
+  return have.length === want.length && have.every((rule, i) => rule === want[i]) &&
+    first === normalizeRule(['-A', parent, ...jumpArgs(scope)].join(' '));
 }
 
-// Applies one family's two chains with `run(bin, args)` → { status, stdout, stderr }, and returns the parent chains.
+// Applies one family's chains with `run(bin, args)` → { status, stdout, stderr }, and returns the parent chains.
 // Idempotent: a chain is created only when missing, then flushed and refilled; every old jump is removed before the
 // one at position 1 is inserted.
 export function applyRules(family, run) {
@@ -67,17 +81,18 @@ export function applyRules(family, run) {
     if (result.status !== 0) throw new Error(`${bin} ${args.join(' ')} failed: ${String(result.stderr ?? '').trim().split('\n')[0]}`);
     return result;
   };
-  const parents = { host: 'OUTPUT', container: run(bin, ['-S', 'DOCKER-USER']).status === 0 ? 'DOCKER-USER' : 'FORWARD' };
-  for (const scope of ['host', 'container']) {
-    const chain = CHAINS[scope], parent = parents[scope];
+  const parents = { host: 'OUTPUT', container: run(bin, ['-S', 'DOCKER-USER']).status === 0 ? 'DOCKER-USER' : 'FORWARD',
+    bridge: 'INPUT' };
+  for (const scope of Object.keys(CHAINS)) {
+    const chain = CHAINS[scope], parent = parents[scope], jump = jumpArgs(scope);
     if (run(bin, ['-S', chain]).status !== 0) must(['-N', chain]);
     must(['-F', chain]);
     for (const rule of chainRules(family, scope)) must(['-A', chain, ...rule]);
-    for (let n = 0; run(bin, ['-C', parent, '-j', chain]).status === 0; n++) {
+    for (let n = 0; run(bin, ['-C', parent, ...jump]).status === 0; n++) {
       if (n > 20) throw new Error(`${bin}: too many jumps to ${chain} in ${parent}`);
-      must(['-D', parent, '-j', chain]);
+      must(['-D', parent, ...jump]);
     }
-    must(['-I', parent, '1', '-j', chain]);
+    must(['-I', parent, '1', ...jump]);
   }
   return parents;
 }
@@ -97,14 +112,48 @@ export const IPV6_PROBES = Object.freeze([
   { name: 'ipv6-443', host: '2606:4700:4700::1111', port: 443, expect: 'open' },
   { name: 'ipv6-80', host: '2606:4700:4700::1111', port: 80, expect: 'blocked' },
 ]);
+// From a container, its default gateway is the runner itself. Without the bridge chain a closed port there refuses the
+// connection and an open one accepts it; with it, both time out. `no_gateway` (no route found) fails too.
+export const GATEWAY_PROBE = Object.freeze({ name: 'gateway-22', host: 'gateway', port: 22, expect: 'blocked' });
+export const CONTAINER_PROBES = Object.freeze([...IPV4_PROBES, GATEWAY_PROBE, ...IPV6_PROBES]);
+
+// The IPv4 default gateway in /proc/net/route text (little-endian hex), or null. Self-contained: probeScript embeds it.
+export function defaultGateway(routeText) {
+  for (const line of String(routeText ?? '').split('\n').slice(1)) {
+    const [, destination, gateway, flags, , , , mask] = line.trim().split(/\s+/);
+    // RTF_UP (1) and RTF_GATEWAY (2).
+    if (destination !== '00000000' || mask !== '00000000' || (parseInt(flags, 16) & 3) !== 3 || !/^[0-9A-Fa-f]{8}$/.test(gateway)) continue;
+    return [6, 4, 2, 0].map(i => parseInt(gateway.slice(i, i + 2), 16)).join('.');
+  }
+  return null;
+}
+
+// IPv6 in one namespace: `routed` when 443 connects, `absent` when the kernel has no IPv6 route or address for it, or
+// null when neither is shown (a timeout, a missing probe, our own drop on 443), which fails the check.
+const IPV6_ABSENT = ['ENETUNREACH', 'EADDRNOTAVAIL', 'EAFNOSUPPORT'];
+export function ipv6State(output) {
+  const result = output?.tcp?.['ipv6-443'];
+  return result === 'open' ? 'routed' : IPV6_ABSENT.includes(result) ? 'absent' : null;
+}
+// The IPv6 probes that didn't behave in one namespace: with a route, 80 must be dropped; without one, 80 must not connect.
+export function ipv6Failures(output) {
+  if (!output) return ['probe_output'];
+  const state = ipv6State(output);
+  if (state === null) return ['ipv6-state'];
+  if (state === 'routed') return probeFailures(output, IPV6_PROBES.filter(p => p.expect === 'blocked'), { dns: false });
+  return [...BLOCKED, ...IPV6_ABSENT].includes(output.tcp['ipv6-80']) ? [] : ['ipv6-80'];
+}
 
 // A CommonJS script for `node -e`, on the host or in the eval image. It prints one JSON line:
-// { dns: { system, platform }, tcp: { <name>: <result> } }; names resolve over IPv4 first.
-export function probeScript(probes, timeoutMs = 4000) {
+// { dns: { system, platform }, tcp: { <name>: <result> } }; names resolve over IPv4 first, and the host `gateway` is
+// the default gateway in `routeFile`.
+export function probeScript(probes, timeoutMs = 4000, { routeFile = '/proc/net/route' } = {}) {
   return `'use strict';
-const net = require('net'), dns = require('dns').promises;
+const net = require('net'), dns = require('dns').promises, fs = require('fs');
 const probes = ${JSON.stringify(probes)};
 const T = ${Number(timeoutMs)};
+${defaultGateway.toString()}
+const gateway = () => { try { return defaultGateway(fs.readFileSync(${JSON.stringify(routeFile)}, 'utf8')); } catch { return null; } };
 const within = p => Promise.race([p, new Promise((_, no) => setTimeout(() => no(Object.assign(new Error('t'), { code: 'timeout' })), T).unref())]);
 const connect = (host, port) => new Promise(done => {
   const s = net.connect({ host, port });
@@ -123,6 +172,7 @@ const connect = (host, port) => new Promise(done => {
     out.dns.platform = (await within(r.resolve4('github.com'))).length ? 'ok' : 'empty';
   } catch (e) { out.dns.platform = e.code || 'error'; }
   for (const p of probes) {
+    if (p.host === 'gateway') { const host = gateway(); out.tcp[p.name] = host ? await connect(host, p.port) : 'no_gateway'; continue; }
     const host = net.isIP(p.host) ? p.host : names[p.host];
     out.tcp[p.name] = host ? await connect(host, p.port) : 'dns_failed';
   }

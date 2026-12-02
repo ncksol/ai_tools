@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 // eval-run's run job builds each requested task in the pinned kit from two checkouts: the task inputs (task.toml,
 // instruction, harness notes, environment and seed) from the commit under test, the hidden tests and reference solution
 // from the holdout. It then deletes the holdout checkout, so that no later step or container can reach it, and
-// records the hidden-file inventory digest. Only regular files and directories are copied; a link fails the stage.
+// records the hidden-file inventory digest. Only regular files and directories are copied; a link anywhere from the
+// checkout root down fails the stage. Refused paths are JSON-quoted, so a name can't start a line in the log.
 export const TASK_INPUTS = Object.freeze(['task.toml', 'instruction.md', 'harness', 'environment']);
 export const HIDDEN_DIRS = Object.freeze(['tests', 'solution']);
 
@@ -18,7 +19,7 @@ function copyRegular(from, to) {
   } else if (stat.isFile()) {
     fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
     fs.chmodSync(to, modeOf(stat) === '100755' ? 0o755 : 0o644);
-  } else throw new Error(`Only regular files and directories are staged: ${from}`);
+  } else throw new Error(`Only regular files and directories are staged: ${JSON.stringify(from)}`);
 }
 function inventory(dir, prefix) {
   const files = [];
@@ -27,7 +28,7 @@ function inventory(dir, prefix) {
     if (stat.isDirectory()) files.push(...inventory(p, `${prefix}/${name}`));
     else if (stat.isFile()) files.push({ path: `${prefix}/${name}`, mode: modeOf(stat),
       sha256: createHash('sha256').update(fs.readFileSync(p)).digest('hex') });
-    else throw new Error(`Only regular files and directories are staged: ${p}`);
+    else throw new Error(`Only regular files and directories are staged: ${JSON.stringify(p)}`);
   }
   return files;
 }
@@ -37,7 +38,32 @@ export function hiddenDigest(files) {
     .map(f => `${f.mode} ${f.sha256} ${f.path}\n`).join('');
   return `sha256:${createHash('sha256').update(lines).digest('hex')}`;
 }
-const directory = p => fs.lstatSync(p, { throwIfNoEntry: false })?.isDirectory() === true;
+// True when root/parts... is a directory reached through directories only; a link on the way fails the stage.
+function directory(root, ...parts) {
+  let p = root;
+  for (const part of parts) {
+    p = path.join(p, part);
+    const stat = fs.lstatSync(p, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) throw new Error(`Only regular files and directories are staged: ${JSON.stringify(p)}`);
+    if (!stat?.isDirectory()) return false;
+  }
+  if (fs.realpathSync(p) !== path.join(fs.realpathSync(root), ...parts)) {
+    throw new Error(`A staged path leaves its checkout: ${JSON.stringify(p)}`);
+  }
+  return true;
+}
+
+// The user's per-trial caps. task.toml comes from the commit under test, so the pinned kit checks its limits by type
+// as well as by size: run-host adds a pad to timeout_seconds, and a string there would concatenate.
+export const TRIAL_CAPS = Object.freeze({ timeoutSeconds: 2700, budgetUsd: 15 });
+export function checkStagedLimits(config) {
+  const { timeout_seconds: timeout, budget_usd: budget } = config;
+  if (!Number.isInteger(timeout) || timeout < 1 || timeout > TRIAL_CAPS.timeoutSeconds ||
+    typeof budget !== 'number' || !Number.isFinite(budget) || budget <= 0 || budget > TRIAL_CAPS.budgetUsd) {
+    throw new Error('Invalid staged task limits');
+  }
+  return config;
+}
 
 // Returns { tasks, hiddenDigest, files }; the holdout checkout is gone afterwards, whether or not staging worked.
 export function stageTasks({ kit, source, holdout, tasks, validate }) {
@@ -45,7 +71,7 @@ export function stageTasks({ kit, source, holdout, tasks, validate }) {
     const files = [];
     for (const id of tasks) {
       const from = path.join(source, 'tasks', id), dest = path.join(kit, 'tasks', id);
-      if (!directory(from)) throw new Error(`Task ${id} is not in the commit under test`);
+      if (!directory(source, 'tasks', id)) throw new Error(`Task ${id} is not in the commit under test`);
       fs.rmSync(dest, { recursive: true, force: true });
       fs.mkdirSync(dest, { recursive: true });
       for (const item of TASK_INPUTS) {
@@ -54,7 +80,7 @@ export function stageTasks({ kit, source, holdout, tasks, validate }) {
       }
       for (const dir of HIDDEN_DIRS) {
         const hidden = path.join(holdout, 'tasks', id, dir);
-        if (!directory(hidden)) throw new Error(`The holdout has no ${dir} for task ${id}`);
+        if (!directory(holdout, 'tasks', id, dir)) throw new Error(`The holdout has no ${dir} for task ${id}`);
         const listed = inventory(hidden, `tasks/${id}/${dir}`);
         if (!listed.length) throw new Error(`The holdout's ${dir} for task ${id} is empty`);
         copyRegular(hidden, path.join(dest, dir));

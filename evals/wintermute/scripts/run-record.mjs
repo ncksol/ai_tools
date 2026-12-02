@@ -9,10 +9,10 @@ import { secretState, oraclePassed, buildRecord, checkedRecord } from '../lib/ru
 
 // eval-run's run job steps that leave a fact for the record, and the record itself (lib/run-record.mjs).
 //   oracle   run each requested task's oracle in the pinned image, offline, into oracle-results/ (run-host needs them)
-//   secret   COPILOT_EVAL_PAT's format state (mode=check; never used, never printed)
+//   secret   COPILOT_EVAL_PAT's format state, also the step output `state` (never used, never printed)
 //   plumbing run-host on the first task without COPILOT_EVAL_PAT; it must end credential_missing (mode=check)
 //   disk     free bytes where Docker keeps its images
-//   build    the record, into --out/record.json
+//   build    the record, into --out/record.json; exits 1 after saving a check_failed record, so the job fails
 const [command, ...rest] = process.argv.slice(2);
 const fail = message => { console.error(message); process.exitCode = 1; };
 
@@ -40,7 +40,11 @@ if (command === 'oracle') {
   const value = secretState(process.env.COPILOT_EVAL_PAT);
   delete process.env.COPILOT_EVAL_PAT;
   writeFact(facts, 'secret', { state: value });
+  // The trial step gets COPILOT_EVAL_PAT only when this state is valid; otherwise run-host sees none and the trial
+  // ends credential_missing before any model call.
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `state=${value}\n`);
   console.log(`COPILOT_EVAL_PAT: ${value}`);
+  if (value === 'invalid') console.log('::warning::COPILOT_EVAL_PAT is not a fine-grained PAT; the trial runs without it and ends credential_missing');
 } else if (command === 'plumbing') {
   const { facts } = parseFlags(rest, ['facts']);
   const [task] = requestedTasks();
@@ -72,4 +76,5 @@ if (command === 'oracle') {
     `### Eval record ${record.key}: \`${record.outcome}\`\n\n` + (record.checks
       ? Object.entries(record.checks).map(([k, v]) => `- ${k}: ${v}`).join('\n') + '\n\n'
       : `${record.attempts.length} attempt(s); network ${record.network}; evidence ${record.evidence}\n\n`));
+  if (record.outcome === 'check_failed') fail('A check failed');
 } else throw new Error('Usage: run-record.mjs oracle|secret|plumbing|disk --facts DIR | build --facts DIR --results DIR --out DIR');

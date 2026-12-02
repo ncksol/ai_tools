@@ -50,8 +50,10 @@ export const SCHEMAS = freeze({ gate: 'wintermute-eval/gate@1', trial: 'wintermu
 export const PATTERNS = freeze({
   sha: /^[0-9a-f]{40}$/,
   runId: /^[1-9][0-9]{0,19}$/,
-  task: /^(?!fixture$)[a-z0-9][a-z0-9-]{0,62}$/,
-  key: /^(check|(?!fixture_)[a-z0-9][a-z0-9-]{0,62}_[1-5])$/,
+  // One task-id grammar for the gate, staging, the oracle, the records and the report: lowercase words joined by
+  // single hyphens, at most 63 characters, never the public fixture.
+  task: /^(?!fixture$)(?=.{1,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/,
+  key: /^(check|(?!fixture_)(?=[a-z0-9-]{1,63}_[1-5]$)[a-z0-9]+(?:-[a-z0-9]+)*_[1-5])$/,
   digest: /^sha256:[0-9a-f]{64}$/,
   hex64: /^[0-9a-f]{64}$/,
   scorer: /^[0-9a-f]{16}:[0-9a-f]{16}$/,
@@ -67,7 +69,8 @@ export const PATTERNS = freeze({
   checkId: /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/,
   pluginVersion: /^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$/,
   arm: /^[a-zA-Z0-9_-]{1,32}$/,
-  recordArtifact: /^eval-records_([1-9][0-9]{0,19})_([1-9][0-9]{0,2})_(check|[a-z0-9][a-z0-9-]{0,62}_[1-5])$/,
+  recordArtifact: /^eval-records_([1-9][0-9]{0,19})_([1-9][0-9]{0,2})_(check|(?=[a-z0-9-]{1,63}_[1-5]$)[a-z0-9]+(?:-[a-z0-9]+)*_[1-5])$/,
+  startedArtifact: /^eval-started_([1-9][0-9]{0,19})_([1-9][0-9]{0,2})_(check|(?=[a-z0-9-]{1,63}_[1-5]$)[a-z0-9]+(?:-[a-z0-9]+)*_[1-5])$/,
   baselineFile: /^([1-9][0-9]{0,19})-([1-9][0-9]{0,2})\.json$/,
 });
 

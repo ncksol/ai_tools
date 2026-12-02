@@ -135,9 +135,10 @@ const firstLine = error => String(error?.stderr || error?.message || error).trim
 const dockerCli = (env = process.env) => (...args) => execFileSync('docker', args,
   { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 1800000, env });
 
-// eval-run: pull the pinned image by its registry digest with an empty Docker config, so the pull is anonymous, then
-// tag it as the pin's tag and run the config check. Returns { failure, digest, config, id }; failure is null,
-// image_unavailable (no registry digest, or the pull or tag failed) or image_mismatch (the config check refused it).
+// eval-run: pull the pinned image by its registry digest with an empty Docker config, so the pull is anonymous, run
+// the config check on it, and only then tag it as the pin's tag. Returns { failure, digest, config, id }; failure is
+// null, image_unavailable (no registry digest, or the pull or tag failed) or image_mismatch (the config check refused
+// it, or the tag doesn't resolve to the image it accepted). A refused image never gets the pin's tag.
 export function pullPinned(pin, { docker, imageId = dockerImageId } = {}) {
   const result = { failure: null, digest: pin.registry?.digest ?? null, config: null, id: null, reason: null };
   if (!pin.registry) return { ...result, failure: 'image_unavailable', reason: `${PIN_FILE} has no registry digest` };
@@ -145,26 +146,57 @@ export function pullPinned(pin, { docker, imageId = dockerImageId } = {}) {
   try {
     const run = docker ?? dockerCli({ ...process.env, DOCKER_CONFIG: anonymous });
     const ref = `${pin.registry.repository}@${pin.registry.digest}`;
-    try { run('pull', '--platform', pin.platform, ref); run('tag', ref, pin.tag); }
+    try { run('pull', '--platform', pin.platform, ref); }
     catch (error) { return { ...result, failure: 'image_unavailable', reason: firstLine(error) }; }
+    let pulled;
+    try { pulled = verifyPinnedImage(pin, ref, imageId); }
+    catch (error) { return { ...result, failure: 'image_mismatch', reason: firstLine(error) }; }
+    try { run('tag', ref, pin.tag); }
+    catch (error) { return { ...result, failure: 'image_unavailable', reason: firstLine(error) }; }
+    try {
+      const tagged = verifyPinnedImage(pin, pin.tag, imageId);
+      if (tagged.id !== pulled.id) throw new Error(`${pin.tag} is ${tagged.id}, not the pulled ${pulled.id}`);
+      return { ...result, ...tagged };
+    } catch (error) { return { ...result, failure: 'image_mismatch', reason: firstLine(error) }; }
   } finally { fs.rmSync(anonymous, { recursive: true, force: true }); }
-  try { return { ...result, ...verifyPinnedImage(pin, pin.tag, imageId) }; }
-  catch (error) { return { ...result, failure: 'image_mismatch', reason: firstLine(error) }; }
 }
 
-// mode=check: an image with another config (the pinned one plus a label, made without starting a container) must be
-// refused by the check run-host makes before a trial. True when it is refused; the probe image is removed.
-export function mismatchRefused(pin, { docker = dockerCli(), imageId = dockerImageId, nonce = randomUUID() } = {}) {
+// eval-run: the id of the image the image step pulled and verified (its `image` fact), checked again against the pin.
+// Later check steps start only this id, never a tag; without a verified image they don't start a container.
+export function verifiedImageId(fact, pin, imageId = dockerImageId) {
+  if (!fact || fact.failure !== null || !DIGEST.test(String(fact.id))) throw new Error('No verified eval image: the image step did not pass');
+  const { id } = verifyPinnedImage(pin, fact.id, imageId);
+  if (id !== fact.id) throw new Error(`No verified eval image: ${fact.id} resolves to ${id}`);
+  return id;
+}
+
+// mode=check: an image with another config (the verified pinned image `image` plus a label, made without starting a
+// container) must be refused by the check run-host makes before a trial. True when it is refused; the probe image is
+// removed.
+export function mismatchRefused(pin, { image, docker = dockerCli(), imageId = dockerImageId, nonce = randomUUID() } = {}) {
+  if (!DIGEST.test(String(image))) throw new Error('The mismatch probe needs the verified image id');
   const tag = `wintermute-eval-mismatch:${nonce}`;
   let container = null;
   try {
-    container = docker('create', '--pull', 'never', '--label', 'wintermute-eval=1', pin.tag, 'true').trim();
+    container = docker('create', '--pull', 'never', '--label', 'wintermute-eval=1', image, 'true').trim();
     docker('commit', '--change', `LABEL wintermute-eval-mismatch=${nonce}`, container, tag);
     try { verifyPinnedImage(pin, tag, imageId); return false; }
     catch (error) { return /is not the pinned eval image/.test(error.message); }
   } finally {
     if (container) try { docker('rm', '--force', container); } catch {}
     try { docker('image', 'rm', '--force', tag); } catch {}
+  }
+}
+
+// eval-image: whether a tag is free to push. Only an authoritative not-found frees it: the Docker CLI's "no such
+// manifest" or the registry's MANIFEST_UNKNOWN or NAME_UNKNOWN in the error output. An existing tag, or any other error
+// (auth, network, a 5xx), never lets a push go ahead: tags never move.
+export function tagFree(ref, { docker = dockerCli() } = {}) {
+  try { docker('manifest', 'inspect', ref); return false; }
+  catch (error) {
+    const stderr = String(error.stderr ?? '');
+    if (/no such manifest|manifest unknown|name unknown/i.test(stderr)) return true;
+    throw new Error(`Can't tell whether ${ref} exists: ${stderr.trim().split('\n')[0] || 'no error output'}`);
   }
 }
 

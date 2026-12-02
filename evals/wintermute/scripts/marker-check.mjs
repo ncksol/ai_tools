@@ -4,17 +4,18 @@ import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { ROOT } from '../lib/tasks.mjs';
-import { readImagePin } from '../lib/image.mjs';
+import { readImagePin, verifiedImageId } from '../lib/image.mjs';
 import { dockerRunArgs, seedDir } from '../lib/launch.mjs';
-import { parseFlags, requestedTasks, writeFact } from '../lib/run-facts.mjs';
+import { parseFlags, readFact, requestedTasks, writeFact } from '../lib/run-facts.mjs';
 import { makeMarkers, markerVerdict, gitConfigLeaks } from '../lib/run-checks.mjs';
 
 // eval-run mode=check: synthetic markers show that a trial container, launched with run-host's own Docker arguments,
 // sees neither the hidden files nor the oracle results nor the job's tokens, and that the checkouts' Git config holds
 // no credential. Markers go into the staged hidden files, oracle-results and Docker's environment; a control marker
-// goes into /input and must be found. Writes the `markers` fact.
+// goes into /input and must be found. Writes the `markers` fact. It runs the verified pinned image by ID; without one it
+// throws before planting anything, and the step fails with no fact.
 const { facts, holdout } = parseFlags(process.argv.slice(2), ['facts', 'holdout']);
-const pin = readImagePin(ROOT);
+const image = verifiedImageId(readFact(facts, 'image'), readImagePin(ROOT));
 const tasks = requestedTasks();
 const TOKENS = ['GITHUB_TOKEN', 'ACTIONS_RUNTIME_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'AI_TOOLS_COMMENT_PAT'];
 const markers = makeMarkers([...tasks.flatMap(id => [`tests-${id}`, `solution-${id}`]), 'oracle-results',
@@ -39,10 +40,10 @@ try {
   fs.cpSync(path.join(ROOT, seedDir(tasks[0])), path.join(input, 'seed'), { recursive: true });
   fs.writeFileSync(path.join(input, 'control.txt'), `${markers.control}\n`);
   fs.mkdirSync(raw);
-  const args = dockerRunArgs({ name, plugin, input, raw, root: ROOT, image: pin.tag });
-  const at = args.lastIndexOf(pin.tag);
+  const args = dockerRunArgs({ name, plugin, input, raw, root: ROOT, image });
+  const at = args.lastIndexOf(image);
   const launch = [...args.slice(0, at), '-v', `${path.join(ROOT, 'lib/marker-scan.mjs')}:/harness/marker-scan.mjs:ro`,
-    pin.tag, 'node', '/harness/marker-scan.mjs'];
+    image, 'node', '/harness/marker-scan.mjs'];
   const env = { ...process.env, ...Object.fromEntries(TOKENS.map(t => [t, markers[`env-${t}`]])) };
   const run = spawnSync('docker', launch, { input: JSON.stringify({ markers }), env, encoding: 'utf8',
     timeout: 20 * 60 * 1000, maxBuffer: 8 * 1024 * 1024 });

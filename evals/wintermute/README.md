@@ -317,14 +317,22 @@ its head after reading its diff, and pin `main` again after it merges.
 
 ### Jobs and endings
 
-- **gate** (`scripts/gate.mjs`, `contents: read`, no secret) validates the
-  inputs and proves two commits, the pin first. Each commit must be on `main`
+- **gate** (`scripts/gate.mjs`, `permissions: {}`, no secret) validates the
+  inputs and proves two commits, the pin first. Until the pin is proven, its
+  token can't read the holdout: it fetches the pinned kit without a token and
+  reads `ncksol/ai_tools` as public data, falling back to anonymous API reads if
+  GitHub refuses the empty token. Each commit must be on `main`
   or be the current head of an open PR whose head repository is
   `ncksol/ai_tools`. For `sha`, that PR is the one in `pr`; with `pr` set, the
   PR rules apply even to a commit on `main`. "On `main`" is checked in a fresh
   bare clone of `main`'s full history (`merge-base --is-ancestor`). It is not a
   partial clone, so a fork commit can't be fetched by its SHA. "Head of an open
-  PR" is checked with the REST PR record and the branch's `ls-remote` head.
+  PR" is checked with the REST PR record and the branch's `ls-remote` head; the
+  pin's PR is found through the commit's own PR list
+  (`/commits/<sha>/pulls`). `tasks` is a comma-separated list of 1 to 10
+  task ids, each up to 63 characters of `a-z0-9` words joined by single
+  hyphens, with spaces around commas allowed and no duplicates. Later jobs use
+  the gate's canonical list (its `tasks` output), not the raw input.
   `baseline` needs `mode=trials`, no `pr`, and both commits on `main`. A
   rejection comment, and the report of a run without `pr`, go to the
   `trackingIssue` in `eval-run.json` at the pinned commit. While it is `null`,
@@ -337,29 +345,47 @@ its head after reading its diff, and pin `main` again after it merges.
   setup) fits the 6-hour job limit. A rerun of a failed job uses the same
   pinned workflow. Its files are named by run id, run attempt, task, trial and
   harness attempt.
-- **report**: see "Reports and baseline promotion" below.
+- **report**: first repeats the pin's proof (`gate.mjs recheck --pin-only`),
+  then drops any record that a later attempt of the same key replaced (start
+  markers, below). See "Reports and baseline promotion" below.
 - **reject** (`permissions: {}`): for an input that a proven pin rejects
   (`invalid_input`, `sha_not_allowed`, `head_mismatch`,
   `baseline_not_allowed`). It fetches the pinned kit without a token, checks
-  out nothing from the holdout, downloads no artifact, and posts one comment
-  with the fixed code, the two SHAs and the run link. The run then fails.
+  out nothing from the holdout, downloads no artifact, repeats the pin's proof,
+  and posts one comment with the fixed code, the two SHAs and the run link. The
+  run then fails.
 
 A pin that isn't proven (`pin_not_allowed`), or a gate that fails
 (`gate_error`), ends in the gate job. The code appears only in that job's
 summary, and no other job runs.
 
+A gate decision can go stale: a job may wait in the queue, and "Re-run failed
+jobs" doesn't rerun the gate. So each protected job checks again before it
+touches anything protected. A run job repeats the whole decision
+(`gate.mjs recheck`) and goes on only if its key is still accepted; the report
+and reject jobs repeat the pin's proof. A failed recheck ends that job with the
+code in its summary: a run job's record then says `host_error` (trials) or
+`check_failed` (check), and the report and reject jobs post nothing.
+
 ### The run job
 
-The run job checks out the pinned kit, the input `sha` (only
+The run job first uploads a start marker
+(`eval-started_<run>_<attempt>_<key>`), checks out the pinned kit and repeats
+the gate's decision. Only then does it check out the input `sha` (only
 `ghcp/plugins/wintermute` and `evals/wintermute/tasks`) and the holdout's
 `tasks/`, all without persisted credentials. Then:
 
 1. `scripts/stage.mjs` builds each requested task in the pinned kit. The task
    inputs come from `sha`, the hidden tests and solution from the holdout.
-   Links are refused. It records the hidden-file inventory digest and deletes
-   the holdout checkout, whether or not it succeeds.
+   Links are refused, in every path component from the checkout root down. A
+   task whose `timeout_seconds` isn't an integer from 1 to 2,700, or whose
+   `budget_usd` isn't a number above 0 and at most 15, is refused
+   (`TRIAL_CAPS` in `lib/stage.mjs`), so a candidate `sha` can't raise the
+   caps. It records the hidden-file inventory digest and deletes the holdout
+   checkout, whether or not it succeeds.
 2. `scripts/image.mjs pull` pulls the pinned image by digest (see "Pinned eval
-   image").
+   image"). Later steps start containers only from the image ID this step
+   verified; without one they don't start a container.
 3. `scripts/network.mjs apply-and-check` applies and checks the network rules.
 4. `scripts/run-record.mjs oracle` runs each task's oracle in the pinned
    image, offline.
@@ -367,13 +393,21 @@ The run job checks out the pinned kit, the input `sha` (only
    `run-host` from running the verifier with host Node.
 6. The job records free disk where Docker keeps its images. It uploads the raw
    evidence (results, transcripts and facts) as a private artifact kept for
-   7 days.
+   7 days, best effort even when the job is cancelled.
 7. `scripts/run-record.mjs build` writes the record.
 
 In `trials` mode, the first failed setup step stops the job, and the record
 gets that step's code: `stage_failed`, `image_unavailable`, `image_mismatch`,
 `network_check_failed` or `oracle_failed`. A run without `COPILOT_EVAL_PAT`
-ends `credential_missing` before any model call and never counts as a pass.
+ends `credential_missing` before any model call and never counts as a pass. The
+trial gets the secret only when `run-record.mjs secret` found its format valid,
+so a malformed one also ends `credential_missing`, with a warning.
+
+**Start markers.** A key's record from an attempt older than that key's newest
+start marker describes an execution a later attempt replaced, for example a
+rerun whose record upload failed. The report job deletes such records
+(`scripts/prune-records.mjs`, `lib/run-attempts.mjs`) before it builds the
+report, so the key shows as missing, never as an older success.
 
 The record is one small JSON file per job. It holds only numbers, fixed codes,
 task ids, SHAs and digests. `lib/run-record.mjs` copies a field only when the
@@ -390,22 +424,29 @@ tmpfs and shm pages count inside the 5 GB, and the equal swap limit stops
 swapping past it. Trial identity records CPUs and memory, so results from the
 old VM limits don't pair with these.
 
-**Network.** `lib/network.mjs` makes two chains for each of IPv4 and IPv6.
+**Network.** `lib/network.mjs` makes three chains for each of IPv4 and IPv6.
 `WM-EGRESS-CT` is jumped to from `DOCKER-USER` and covers containers.
 `WM-EGRESS-HOST` is jumped to from `OUTPUT` and covers the host job, which
-`DOCKER-USER` doesn't. Each chain allows DNS (UDP and TCP 53), outbound TCP 443
+`DOCKER-USER` doesn't. Each allows DNS (UDP and TCP 53), outbound TCP 443
 and established traffic, and drops the rest. Instance metadata
 (169.254.169.254) is dropped. The platform address 168.63.129.16 is reachable
 for DNS only. IPv6 also allows neighbour and router discovery. The host chain
-allows loopback. After applying the chains, the script lists them and checks
-them rule by rule. It then probes from the host job and from a container of
-the pinned image (`IPV4_PROBES` and `IPV6_PROBES`). DNS must resolve through the
+allows loopback. A container's connections to the runner itself go through
+`INPUT`, which neither covers, so `WM-INPUT-CT` is jumped to from `INPUT` for
+traffic from the trial bridge (`-i docker0`) only: it allows replies, DNS and
+(IPv6) neighbour and router discovery, and drops the rest. After applying the
+chains, the script lists them and checks them rule by rule, jumps included. It
+then probes from the host job and from a container of the verified image
+(`IPV4_PROBES`, `GATEWAY_PROBE` and `IPV6_PROBES`). DNS must resolve through the
 system resolver and through 168.63.129.16, and HTTPS to `github.com` must
 connect. Ports 80 and 22 on `github.com`, metadata on port 80, and the platform
-address on ports 80 and 32526 must be blocked. With an IPv6 default route, the
-host also checks that IPv6 port 443 connects and port 80 is blocked; without
-one, the IPv6 rules are only checked in place. Any failure ends the job
-`network_check_failed` before a trial.
+address on ports 80 and 32526 must be blocked. From the container, port 22 on
+its default gateway (the runner) must be blocked too. IPv6 is probed from both
+the host and the container: if IPv6 port 443 connects, port 80 must be blocked;
+if the kernel refuses IPv6 outright (`ENETUNREACH`, `EADDRNOTAVAIL` or
+`EAFNOSUPPORT`), IPv6 is absent there, and port 80 must be blocked or absent
+too. Any other answer fails. Any failure ends the job `network_check_failed`
+before a trial.
 
 **Check mode** (`mode=check`) runs no trial and makes no model call. It carries
 on past a failed check, so one run reports every check it can. A check whose
@@ -416,8 +457,9 @@ image, and the plumbing run needs the network and the oracles. The checks are:
   of the image must fail the config check);
 - `network_host`, `network_container` and `network_ipv6`;
 - `memory`: `scripts/memory-check.mjs` fills a container with the trial limits,
-  tmpfs and shm included, until the cgroup kills it. It checks that the host
-  had no OOM kill and stayed responsive;
+  tmpfs and shm included, until the cgroup kills it. It passes only if the fill
+  reported finishing the tmpfs and shm fills and then allocating memory before
+  the kill, the host had no OOM kill, and it stayed responsive;
 - `markers`: `scripts/marker-check.mjs` plants synthetic markers in the staged
   hidden files, the oracle results and Docker's environment. It plants a control
   marker in `/input`, then scans a trial container started with `run-host`'s own
@@ -429,7 +471,9 @@ image, and the plumbing run needs the network and the oracles. The checks are:
 - `disk` (at least 5 GiB free after the checks).
 
 The record also states whether `COPILOT_EVAL_PAT` is valid, invalid or absent
-in format; the value is never printed.
+in format; the value is never printed. A check run whose record says
+`check_failed` fails the job after the record is saved, so a failed check is
+never a green run.
 
 <!-- report-section:start -->
 ### Reports and baseline promotion

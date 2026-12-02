@@ -38,7 +38,8 @@ jobs:
       - name: Build and push a new tag
         run: |
           ref="$REPOSITORY:main-${GITHUB_SHA:0:12}"
-          if docker manifest inspect "$ref" >/dev/null 2>&1; then echo "::error::$ref already exists; tags never move"; exit 1; fi
+          # Pushes only after the registry says the tag doesn't exist; any other lookup error stops the job.
+          node evals/wintermute/scripts/image.mjs tag-free "$ref"
           docker build --pull --provenance=false --sbom=false --platform linux/arm64 \
             --label "org.opencontainers.image.source=https://github.com/ncksol/ai_tools" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
