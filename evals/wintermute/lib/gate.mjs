@@ -56,22 +56,22 @@ export function createGit({ url = REPO_URL, dir = fs.mkdtempSync(path.join(os.tm
   const git = (args, { check = true } = {}) => {
     const run = spawnSync('git', args, { env, encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 });
     if (run.error) throw run.error;
-    if (check && run.status !== 0) throw new Error(`git ${args[0] === '-C' ? args[2] : args[0]} failed`);
+    if (check && run.status !== 0) throw new Error(`git ${args[0] === '--git-dir' ? args[2] : args[0]} failed`);
     return run;
   };
   let fetched = false;
   const fetchMain = () => {
     if (fetched) return;
     git(['init', '-q', '--bare', dir]);
-    git(['-C', dir, 'fetch', '-q', '--no-tags', '--no-write-fetch-head', url, '+refs/heads/main:refs/remotes/origin/main']);
+    git(['--git-dir', dir, 'fetch', '-q', '--no-tags', '--no-write-fetch-head', url, '+refs/heads/main:refs/remotes/origin/main']);
     fetched = true;
   };
   return {
     onMain(sha) {
       if (!PATTERNS.sha.test(sha)) return false;
       fetchMain();
-      if (git(['-C', dir, 'cat-file', '-e', `${sha}^{commit}`], { check: false }).status !== 0) return false;
-      const ancestor = git(['-C', dir, 'merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main'], { check: false });
+      if (git(['--git-dir', dir, 'cat-file', '-e', `${sha}^{commit}`], { check: false }).status !== 0) return false;
+      const ancestor = git(['--git-dir', dir, 'merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main'], { check: false });
       if (ancestor.status === 0) return true;
       if (ancestor.status === 1) return false;
       throw new Error('git merge-base failed');
