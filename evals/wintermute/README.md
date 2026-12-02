@@ -5,7 +5,9 @@ A trial runs the pinned Copilot App headless in an ephemeral container, gives th
 plugin's orchestrator a fixed task, and grades the swarm's trace, cost, time and
 the task's hidden tests. The task gets only a local git repository and a bare
 origin. The eval reads the plugin from the same checkout as the kit, so one PR
-can change both.
+can change both: `run-host` tests `ghcp/plugins/wintermute/` in the checkout
+that holds the kit, at the commit `AI_TOOLS_REF` names. `PLUGIN_SOURCE` names a
+different checkout instead.
 
 Hidden tests, reference solutions, baselines, results and transcripts are not in
 this repository. They are kept in a private holdout repository, and scored trials
@@ -130,10 +132,20 @@ image. The bundled runtime version is recorded.
 The host gives the PAT to Docker over stdin. Only the App profile on `/run/eval`
 tmpfs holds it. No repository token, host home, Docker socket, hidden test,
 reference solution or oracle result is mounted in a trial. The trial container's
-`/out` is the host's raw result folder for that attempt, so the host copies the
-task's oracle result (`oracle.json`) into that folder only after the attempt's
-container has exited, on every attempt, retries included. The trial has outbound
-model access; it is not a network-deny sandbox.
+`/out` is a host folder that the trial can write for as long as it runs, so the
+host treats all of it as untrusted. The host reads it only after Docker reports
+the container removed, exited or dead. If Docker can't confirm that, the attempt
+is kept as an infrastructure error with the host's own logs only, and is not
+retried. The host then copies the regular files into a host-owned folder that is
+never mounted. It drops trial entries at the names only the host writes
+(`oracle.json`, `results.json`, `summary.md`, `MANIFEST.sha256`,
+`container.log`, `host-error.log`, `retired-heads.json`,
+`wintermute-core.agent.md` and `origin-check.git`). A link or special file
+anywhere else fails the attempt as an infrastructure error. The task's oracle
+result (`oracle.json`), the logs and the grades are written only to that
+host-owned folder, which is the one retained, so no trial sees the oracle result,
+retries included. The trial has outbound model access; it is not a network-deny
+sandbox.
 
 The driver samples usage every 10 seconds, aborting at $15 or 45 minutes from the
 prompt. An uncountable usage event stops it as `budget_unknown`, never $0.
@@ -183,6 +195,12 @@ App/runtime logs, a scrubbed database, origin bundle and reflog. Sensitive text
 columns are cleared and the database is vacuumed. Credential scans check text,
 binary and gzip files, plus inflated objects in the primary origin bundle.
 A hit in these primary trial artifacts fails the job and prevents retention.
+The host checks the primary bundle again itself, on every exit: it clones the
+bundle, only if it is a regular file, into host-only storage with no inherited
+Git config, and scans every object the bundle carries, unreachable ones too.
+Graph evidence and hidden tests use only that clone, never a Git directory the
+trial left behind. A bundle that fails is discarded, not retained, and the trial
+is an infrastructure error without hidden-test results.
 Results and complete transcripts stay on the host that ran the trial; the kit
 uploads nothing.
 
@@ -247,8 +265,11 @@ Host paths, hidden tests and retained baselines are not mounted into trials.
 
 Each scanned trial is atomically saved outside the checkout, under
 `EVAL_RESULTS_ROOT` (default `~/wintermute-eval/results`), as
-`<run-id>-<attempt>/<arm>-<task>-<trial>/`. `run-host` refuses a results root
-inside the job workspace. `GITHUB_STEP_SUMMARY` contains status, hidden-test
+`<run-id>-<attempt>/<arm>-<task>-<trial>/`. `run-host` refuses, before it
+starts a trial, a results root anywhere in the checkout that holds the kit or in
+the plugin checkout, compared by real path so that a linked folder can't hide
+it. A new results root is made private; an existing one keeps its mode.
+`GITHUB_STEP_SUMMARY` contains status, hidden-test
 result, cost, final-report and landing time, each invariant's status and the
 absolute `results.json` path. Its diagnostics give the termination, infra class
 and errors, the driver error, the session-error type and status, why live spend

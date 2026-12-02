@@ -16,6 +16,8 @@ export const INPUT_FILES = [['app-pin.json', 'app-pin.json'], ['harness/instruct
 export const seedDir = taskId => `tasks/${taskId}/environment/seed`;
 // Task fields the driver reads from config.json (scripts/driver.mjs); the rest of the task config is grading only.
 export const TRIAL_TASK_FIELDS = ['id', 'timeout_seconds', 'budget_usd', 'targets'];
+// The task as config.json carries it: the fingerprinted fields only, so the container sees no grading-only value.
+export const trialTaskConfig = task => Object.fromEntries(TRIAL_TASK_FIELDS.map(field => [field, task[field]]));
 
 // Harness files mounted read-only into the container. Nothing in the container imports lib/policy.mjs any more; the
 // mount stays so that the launch matches the baselines' (removing it would change the fingerprint, not the trial).

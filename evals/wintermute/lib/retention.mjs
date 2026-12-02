@@ -12,13 +12,41 @@ function directory(dir) {
   if (process.getuid && stat.uid !== process.getuid()) throw new Error('Result directory must be owned by the runner user');
 }
 
+// The real path of a location that may not exist yet: its nearest existing ancestor with every link resolved, then
+// the rest. A dangling link on the way is refused, since following it later could land anywhere.
+function canonical(location) {
+  const rest = [];
+  for (let current = path.resolve(location); ; current = path.dirname(current)) {
+    if (fs.lstatSync(current, { throwIfNoEntry: false })) {
+      try { return path.join(fs.realpathSync.native(current), ...rest); }
+      catch { throw new Error(`Retained results path could not be resolved: ${location}`); }
+    }
+    if (path.dirname(current) === current) return path.join(current, ...rest);
+    rest.unshift(path.basename(current));
+  }
+}
+
+// Transcripts and hidden-test results never go into a public checkout: refuse a results root at or under any of
+// them, comparing real paths so that a linked folder can't hide one. Call before anything is created there.
+export function assertOutsideCheckout(root, ...checkouts) {
+  const target = canonical(root);
+  for (const checkout of checkouts) {
+    const relative = path.relative(canonical(checkout), target);
+    if (relative === '' || relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+      throw new Error('Retained results must be outside the public checkout');
+    }
+  }
+  return target;
+}
+
 export function retainTrial(root, runId, trialId, source, { keepRuns = 20, exactSecrets = [] } = {}) {
   if (!RUN_ID.test(runId) || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,80}$/.test(trialId) ||
       !Number.isInteger(keepRuns) || keepRuns < 1) throw new Error('Invalid retention identity or limit');
   scanArtifacts(source, exactSecrets);
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  // Run folders are private (0700); an existing root keeps the mode its owner chose.
+  const created = fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   directory(root);
-  fs.chmodSync(root, 0o700);
+  if (created) fs.chmodSync(root, 0o700);
   root = fs.realpathSync(root);
   const run = path.join(root, runId), output = path.join(run, trialId);
   if (!fs.existsSync(run)) fs.mkdirSync(run, { mode: 0o700 });
