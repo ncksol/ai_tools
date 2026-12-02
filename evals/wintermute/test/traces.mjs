@@ -422,6 +422,53 @@ export function release110({ second, secondEffort = 'high', judge = false, judge
   });
 }
 
+// Plugin 1.10.0, two units: auth by `authOwner` and billing by `billingOwner` ([model, effort]). The owners report
+// auth at A and billing at B (built on A); each unit gets a new claims checker, and a final panel at the critical levels
+// judges B. `reviews` adds the reviewers through create(time, unit, meta, [model, effort], prompt), report(session,
+// head, verdict, time) and the owner sessions. Auth lands at 01:41 and billing at 01:43; a new checker then checks main.
+// A report's unit is left to the test, which attributes it as loadEvidence does.
+export const PAIR110 = { base: commit('', 'pair110 base'), auth: commit('', 'pair110 auth head'), billing: commit('', 'pair110 billing head'),
+  billingEarly: commit('', 'pair110 billing early head'), billingLater: commit('', 'pair110 billing later head'),
+  integration: commit('', 'pair110 integration commit') };
+export function pair110({ authOwner = ['claude-opus-5.5', 'xhigh'], billingOwner = ['gpt-6.2-astra', 'xhigh'] } = {}, reviews = () => {}) {
+  const { base: BASE, auth: A, billing: B } = PAIR110;
+  const units = { auth: ['src/auth.js', 'test/auth.test.js'], billing: ['src/billing.js', 'test/billing.test.js'] };
+  const w = swarm('2026-05-15', 'pair110-root');
+  const create = (time, unit, meta, [model, effort], prompt) => {
+    const s = w.create(time, { unit, ...meta, model, effort, prompt });
+    s.events.push({ type: 'session.start', timestamp: later(s.requestedAt, 1000), data: { sessionId: s.id, selectedModel: model, reasoningEffort: effort } });
+    return s;
+  };
+  const report = (s, head, verdict, time) => w.report(s, 'complete', head, `Verdict: ${verdict}.`, time);
+  w.prompt('01:00:00.000', 'Implement the task in TASK.md with your swarm.');
+  const owners = {
+    auth: create('01:01:00.000', 'auth', { role: 'owner', tier: 'High', target: 'auth' }, authOwner, 'High: own unit auth.'),
+    billing: create('01:01:05.000', 'billing', { role: 'owner', tier: 'High', target: 'billing' }, billingOwner, 'High: own unit billing.'),
+  };
+  w.report(owners.auth, 'complete', A, 'Pushed auth with its tests passing.', '01:20:00.000');
+  w.report(owners.billing, 'complete', B, 'Pushed billing with its tests passing.', '01:20:05.000');
+  const claims = Object.fromEntries(Object.entries({ auth: A, billing: B }).map(([unit, head], i) => [unit,
+    create(`01:21:${10 + 5 * i}.000`, `${unit}-claims`, { role: 'claims', target: unit }, ['gpt-6.2-sol', 'medium'], `Claims check: ${unit} at ${head}.`)]));
+  const panels = [['panel-astra', ['gpt-6.2-astra', 'xhigh']], ['panel-carbon', ['gemini-4-carbon', 'high']]].map(([unit, model], i) =>
+    create(`01:21:${20 + 5 * i}.000`, unit, { role: 'panel', panelType: 'final' }, model, `Final panel: judge ${B}.`));
+  reviews({ w, create, report, owners });
+  report(claims.auth, A, 'clean. Tests pass', '01:30:10.000');
+  report(claims.billing, B, 'clean. Tests pass', '01:30:20.000');
+  panels.forEach((s, i) => report(s, B, 'clean', `01:3${6 + i}:10.000`));
+  w.grant(owners.auth, 'auth', A, '01:40:00.000');
+  w.land('auth', BASE, A, '01:41:00.000');
+  w.grant(owners.billing, 'billing', B, '01:42:00.000');
+  w.land('billing', A, B, '01:43:00.000');
+  const main = create('01:44:00.000', 'main-claims', { role: 'claims', target: 'billing' }, ['gpt-6.2-sol', 'medium'], `Main check: check origin/main at ${B}.`);
+  report(main, B, 'clean. origin/main passes its tests', '01:45:10.000');
+  w.finish('01:49:00.000', 'Done: both units are on main and the main check is clean.');
+  return w.build({
+    source: 'synthetic release 1.10.0, two units', run: { source: structuredClone(RELEASE110), reason: 'done' },
+    task: { units, targets: ['src/auth.js', 'src/billing.js'] }, authorized: {}, equivalence: {}, ancestorChanges: {},
+    landingChanges: { [`${BASE}/${A}`]: units.auth, [`${A}/${B}`]: units.billing }, targetsLanded: { [B]: true },
+  });
+}
+
 // The reused-checker swarm's model evidence as the runtime logs it: each child's session.start.
 export function reusedCheckerModels() {
   return reusedChecker().sessions.filter(s => s.id !== RC.rootId).map(s => ({ type: 'session.start', timestamp: later(s.requestedAt, 1000),

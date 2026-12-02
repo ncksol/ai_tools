@@ -287,9 +287,12 @@ export function tierOK(s, anyCritical, ownerModels, rules = 'family', pins) {
   if (s.role === 'panel') {
     if (s.panelType === 'disagreement') return matches([['opus', 'max'], ['astra', 'xhigh'], ['carbon', 'high']]);
     if (s.panelType !== 'final') return null;
-    // Core:331,347: the critical levels when a unit is critical; otherwise the regular or the critical levels.
+    // Core:331,347: the critical levels when a unit is critical; otherwise the regular or the critical levels. When the
+    // trace can't tell whether a unit is critical (anyCritical undefined), only a choice right at both levels is known.
     if (f === 'opus' && e === 'xhigh') return true;
-    return matches(anyCritical ? [['astra', 'xhigh'], ['carbon', 'high']] : [['astra', 'high/xhigh'], ['carbon', 'medium/high']]);
+    const critical = [['astra', 'xhigh'], ['carbon', 'high']], either = [['astra', 'high/xhigh'], ['carbon', 'medium/high']];
+    if (anyCritical === undefined) return matches(critical) ? true : matches(either) ? null : false;
+    return matches(anyCritical ? critical : either);
   }
   if (s.role === 'document') return matches([['opus', 'high/xhigh'], ['sonnet', 'high/xhigh']]);
   const tier = s.tier;

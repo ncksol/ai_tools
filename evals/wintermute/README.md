@@ -398,34 +398,44 @@ outside an affected O12_pre gate. Archives that predate the snapshot keep the
 rows that their exact commit and plugin hash fix. A re-pin touches no row; a
 changed row needs the table and the matching check updated.
 
-From 1.6.0 up to, but not including, 1.10.0, the fact-check row allows Sol at
-`high`, Astra at `xhigh` for a source-backed check of a load-bearing document,
-or Argon at `high` for a closed-book check. From 1.10.0 the closed-book option
-is Carbon at `medium` instead; Sol and Astra stay the same. The grader checks
-the model and effort, not whether the work was source-backed or closed-book
-(rule P). Releases before 1.6.0 still allow Sol at `high` or `xhigh` for
-fact-checks; their Astra and Argon model/effort pairs stay the same.
+In plugin 1.6.x the fact-check row allows Sol at `high`, Astra at `xhigh` for a
+source-backed check of a load-bearing document, or Argon at `high` for a
+closed-book check. Plugin 1.7.0 changed the closed-book option to Carbon at
+`medium`, and 1.10.0 keeps it; Sol and Astra stay the same. The grader encodes
+the 1.6.x rows and the 1.10.0 rows only: releases 1.7.0 to 1.9.x changed the tier
+table in every release, no rule set encodes their rows, and their model checks
+stay incomplete. The grader checks the model and effort, not whether the work was
+source-backed or closed-book (rule P). Releases before 1.6.0 still allow Sol at
+`high` or `xhigh` for fact-checks; their Astra and Argon model/effort pairs stay
+the same.
 
 From 1.10.0 (`pinned-1.10+`), Fable runs only in the `Second security review`
 and `Same-work judge` rows, and only at `high`; Fable in any other row, or at
 another effort, fails O7_O9, and earlier rule sets leave both rows unknown. A
 Fable judge on the final panel also fails O10. A second security review adds to
 a unit's first review: it never counts as that review, as the earlier review a
-light review needs, or as the unit's latest review verdict. When a second
-security reviewer reported on a unit before its landing, the unit merges only
-when that reviewer's own latest verdict on the landed head is clean; an open
-finding from it fails O12_pre, and no verdict on the landed head leaves the
-review gate incomplete, because whether a follow-up needed its re-check is
-core's call. A same-work judge's split verdict goes to the user, so a root
+light review needs, or as the unit's latest review verdict. A unit with a second
+security reviewer merges only when that reviewer's own latest verdict on the
+landed head is clean. An open finding from it on the landed head fails O12_pre.
+A reviewer known to have started on the unit before its landing that sent no
+verdict on the unit before the landing fails O12_pre. One whose verdicts before
+the landing are all on earlier heads leaves the review gate incomplete, because
+whether a follow-up needed its re-check is core's call. A review is a security
+review for a unit when it and a second security reviewer reported on the same
+commit, both about that unit; when one of those reports has no known unit, the
+row is incomplete unless both readings give the same result. A same-work judge's
+split verdict goes to the user, so a root
 `ask_user` or `answer_session_input` at or after the first judge report makes
 human waits incomplete, as after a disagreement panel's split. The 1.10.0
 security order is Astra at `xhigh`, Opus at `xhigh`, then Carbon at `high`,
 skipping the author's vendor: the first eligible option passes, and a later one
 is incomplete, since the trace doesn't record why the earlier ones were skipped.
-These 1.10.0 selections stay incomplete for the same reason: Neon at `high` in
-the High tier (bounded debugging only), Carbon at `high` in a critical review
-(the end of the security order), a security review whose author's vendor is
-unknown, and Opus at `low` in the Low tier or a claims check.
+Neon at `high` owning a unit known to be critical fails O7_O9. These 1.10.0
+selections stay incomplete, because the trace doesn't record the facts that
+decide them: Neon at `high` in the High tier otherwise (bounded debugging only, or an owner that core replaced or whose unit
+may or may not be critical), Carbon at `high` in a critical review (the end of
+the security order), a security review whose author's vendor is unknown, and
+Opus at `low` in the Low tier or a claims check.
 
 Substitutions follow rule P below. Any exact pinned option already permitted by
 the row, effort, vendor and security rules is accepted; the trace cannot tell
@@ -530,7 +540,9 @@ absence is incomplete, never a violation. O10 grades the panel's make-up whether
 or not it stood: two judges from the two known vendors that wrote the fewest
 units, counting neither a failed nor a replaced owner. Judges need the critical
 levels only when a unit's first review is a `Critical review:` row; otherwise the
-regular or the critical levels pass.
+regular or the critical levels pass. When the trace can't order a unit's first
+reviews (see reused reviewers below), a judge at the critical levels passes and
+one only at the regular levels is incomplete.
 
 Notes. Core's notes about a commit are the successful root `sql` INSERT, UPDATE
 or REPLACE statements of `child_notes` or `own_units` (after any comments or a
@@ -557,7 +569,16 @@ its row is unknown. Each
 review or claims report belongs to the unit whose owner reported the commit it
 names; the checker's `base_branch` (the recorded owner branch, ignoring a failed
 or closed owner when a replacement shares it) is only the default, so an idle
-reviewer reused for another unit counts for that unit.
+reviewer reused for another unit counts for that unit. Core assigns a reviewer's
+first unit, the one its `base_branch` names, when it creates it; when core gave
+it a later unit is unrecorded (rule P: core's messages are free text), so the
+reviewer started on that unit at some point from its creation to its first report
+on it. A reused reviewer is graded for each unit with that unit's author and
+security scope: any failure fails, otherwise any unknown is incomplete. Whether a
+unit is critical, whether a light review had an earlier fuller review, and
+whether a second security reviewer was assigned before a landing are decided
+from these start windows; where they don't settle it, the result is incomplete,
+not a failure.
 Unknown roles, verdicts or ambiguous exceptions remain incomplete, not
 validated violations. Delegation and the other invariants are judged only once
 a prompt reached the root session (its `user.message`, the driver's recorded

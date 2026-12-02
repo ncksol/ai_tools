@@ -7,7 +7,8 @@ import { createHash } from 'node:crypto';
 import { gradeTrace } from '../lib/trace.mjs';
 import { extractReports } from '../lib/reports.mjs';
 import { replay } from './replay.mjs';
-import { LEGACY_SOURCE, REUSED_LANDED, reusedChecker, reusedCheckerModels, realisticSpend, runtimeTurns, release110, RELEASE110 } from './traces.mjs';
+import { LEGACY_SOURCE, REUSED_LANDED, reusedChecker, reusedCheckerModels, realisticSpend, runtimeTurns, release110, RELEASE110,
+  pair110, PAIR110 } from './traces.mjs';
 
 const reused = reusedChecker();
 const modelEvidence = { source: LEGACY_SOURCE, events: reusedCheckerModels() };
@@ -374,6 +375,128 @@ test('under 1.10.0 a same-head second security review puts the unit\'s first rev
   for (const second of ['stale', undefined]) {
     assert.deepEqual(gradeTrace(trace110({ ...google, second })).checks.O7_O9, { status: 'pass', issues: [] }, String(second));
   }
+});
+
+// A two-unit 1.10.0 trial as loadEvidence builds it (lib/evidence.mjs): a review or claims report belongs to the unit
+// whose owner reported its commit, else to its session's unit, and a session's units are its own and its reports'.
+function pairTrace(options, reviews) {
+  const t = replay(pair110(options, reviews));
+  t.run.source = source110();
+  t.coreAgent = agent110;
+  t.reports = extractReports(t.sessions, t.rootId, R110, PINS_110);
+  const owned = t.reports.filter(r => r.role === 'owner' && r.commit);
+  for (const r of t.reports.filter(r => ['review', 'claims'].includes(r.role) && r.commit)) {
+    const units = [...new Set(owned.filter(o => o.commit === r.commit).map(o => o.unit))];
+    if (units.length === 1) r.target = units[0];
+  }
+  for (const s of t.sessions.filter(s => ['review', 'claims'].includes(s.role))) {
+    s.targets = [...new Set([s.target, ...t.reports.filter(r => r.sessionId === s.id).map(r => r.target)].filter(Boolean))];
+  }
+  return t;
+}
+const P = PAIR110;
+// A reviewer of `unit`, created for `initial` (null: for no unit its base branch identifies).
+const reviewer = (create, time, unit, level, model, initial = unit) => create(time, `${unit}-${level}-review`,
+  { role: 'review', reviewLevel: level, ...initial ? { target: initial } : {} }, model,
+  `${level === 'second-security' ? 'Second security' : `${level[0].toUpperCase()}${level.slice(1)}`} review: ${unit}.`);
+
+test('a two-unit 1.10.0 trial with a reviewer per unit passes its model and pre-landing checks', () => {
+  const checks = gradeTrace(pairTrace({}, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:05.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+  })).checks;
+  for (const key of ['O7_O9', 'O10', 'O12_pre']) assert.deepEqual(checks[key], { status: 'pass', issues: [] }, key);
+});
+
+test('under 1.10.0 a reviewer reused on another unit is graded for each unit with that unit\'s author and second review', () => {
+  // Opus reviews Carbon-written auth, whose same-head Fable review makes it security code (core@7463f1f6:168,350: Astra,
+  // then Opus, skipping Google), and then Astra-written billing. Opus on auth is a later option, whatever billing adds.
+  const t = pairTrace({ authOwner: ['gemini-4-carbon', 'high'] }, ({ create, report }) => {
+    const review = reviewer(create, '01:22:00.000', 'auth', 'critical', ['claude-opus-5.5', 'xhigh']);
+    report(review, P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:05.000', 'auth', 'second-security', ['claude-fable-5.2', 'high']), P.auth, 'clean', '01:29:10.000');
+    report(review, P.billing, 'clean', '01:33:10.000');
+  });
+  assert.deepEqual(t.sessions.find(s => s.id === 'session-auth-critical-review').targets, ['auth', 'billing']);
+  assert.deepEqual(gradeTrace(t).checks.O7_O9, { status: 'incomplete', issues: [] });
+});
+
+test('under 1.10.0 a second review on the same commit puts a review in the security order only when it is about the same unit', () => {
+  // Opus reviews Carbon-written billing. The Fable reviewer reviewed billing at an earlier head, and auth at an
+  // integration commit no owner reported, which the evidence gives to the reviewer's own unit. Opus reviewed billing at
+  // that commit too, but the two verdicts there are about different units.
+  const trial = initial => pairTrace({ billingOwner: ['gemini-4-carbon', 'high'] }, ({ w, create, report, owners }) => {
+    w.report(owners.billing, 'progress', P.billingEarly, 'Pushed a first part of billing.', '01:10:00.000');
+    const review = reviewer(create, '01:22:00.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']);
+    report(review, P.billing, 'clean', '01:28:10.000');
+    report(review, P.integration, 'clean', '01:28:40.000');
+    const second = reviewer(create, '01:22:05.000', 'auth', 'second-security', ['claude-fable-5.2', 'high'], initial);
+    report(second, P.billingEarly, 'clean', '01:29:10.000');
+    report(second, P.integration, 'clean', '01:29:40.000');
+  });
+  assert.deepEqual(gradeTrace(trial('auth')).checks.O7_O9, { status: 'pass', issues: [] });
+  // With no unit for the Fable reviewer's report, it may be about billing: unknown.
+  const unknown = trial(null);
+  assert.equal(unknown.reports.find(r => r.sessionId === 'session-auth-second-security-review' && r.commit === P.integration).target, undefined);
+  assert.deepEqual(gradeTrace(unknown).checks.O7_O9, { status: 'incomplete', issues: [] });
+});
+
+test('under 1.10.0 a second reviewer reused on a unit only after its landing leaves that landing unknown, not failed', () => {
+  // The Fable reviewer core created for auth reviewed billing's later head after billing landed. When core gave it
+  // billing is unrecorded: anywhere from its creation to that report, so possibly before the landing.
+  const reused = pairTrace({}, ({ w, create, report, owners }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    const second = reviewer(create, '01:22:05.000', 'auth', 'second-security', ['claude-fable-5.2', 'high']);
+    report(second, P.auth, 'clean', '01:29:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+    w.report(owners.billing, 'complete', P.billingLater, 'Pushed a billing follow-up.', '01:46:00.000');
+    report(second, P.billingLater, 'clean', '01:48:10.000');
+  });
+  assert.deepEqual(reused.sessions.find(s => s.id === 'session-auth-second-security-review').targets, ['auth', 'billing']);
+  assert.deepEqual(gradeTrace(reused).checks.O12_pre, { status: 'incomplete', issues: [] });
+  // A second reviewer created for billing that sent nothing before billing landed still fails it.
+  const own = pairTrace({}, ({ create, report }) => {
+    report(reviewer(create, '01:22:00.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh']), P.auth, 'clean', '01:28:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'critical', ['claude-opus-5.5', 'xhigh']), P.billing, 'clean', '01:28:20.000');
+    report(reviewer(create, '01:22:15.000', 'billing', 'second-security', ['claude-fable-5.2', 'high']), P.billingLater, 'clean', '01:48:10.000');
+  });
+  assert.deepEqual(gradeTrace(own).checks.O12_pre, { status: 'fail', issues: [`${P.billing}: missing second security review verdict before landing`] });
+});
+
+test('under 1.10.0 a critical reviewer reused on a unit after its first review leaves the unit\'s criticality unknown', () => {
+  // Billing's Neon owner at high (core@7463f1f6:161) and its regular reviewer. Auth's critical reviewer, created
+  // earlier, reviewed billing only after that, and when core gave it billing is unrecorded.
+  const trial = initial => pairTrace({ billingOwner: ['gemini-4-neon', 'high'] }, ({ create, report }) => {
+    const critical = reviewer(create, '01:21:50.000', 'auth', 'critical', ['gpt-6.2-astra', 'xhigh'], initial);
+    report(critical, P.auth, 'clean', '01:27:10.000');
+    report(reviewer(create, '01:22:10.000', 'billing', 'regular', ['gpt-6.2-astra', 'high']), P.billing, 'clean', '01:28:20.000');
+    report(critical, P.billing, 'clean', '01:33:10.000');
+  });
+  assert.deepEqual(gradeTrace(trial('auth')).checks.O7_O9, { status: 'incomplete', issues: [] });
+  // Created for billing, the same reviewer is billing's first review: a Neon owner of a critical unit fails.
+  assert.deepEqual(gradeTrace(trial('billing')).checks.O7_O9,
+    { status: 'fail', issues: ['session-billing: actual model/effort violates its tier or kickoff'] });
+});
+
+test('under 1.10.0 a light review is unknown when a fuller reviewer reused on its unit may have started on it later', () => {
+  // Auth's regular reviewer, created before billing's light review, reviewed billing only after the light review reported.
+  const trial = initial => pairTrace({ billingOwner: ['claude-opus-5.5', 'xhigh'] }, ({ create, report }) => {
+    const regular = reviewer(create, '01:21:50.000', 'auth', 'regular', ['gpt-6.2-astra', 'high'], initial);
+    report(regular, P.auth, 'clean', '01:27:10.000');
+    report(reviewer(create, '01:25:00.000', 'billing', 'light', ['gemini-4-neon', 'medium']), P.billing, 'clean', '01:30:30.000');
+    report(regular, P.billing, 'clean', '01:35:10.000');
+  });
+  assert.deepEqual(gradeTrace(trial('auth')).checks.O7_O9, { status: 'incomplete', issues: [] });
+  assert.deepEqual(gradeTrace(trial('billing')).checks.O7_O9, { status: 'pass', issues: [] });
+});
+
+test('under 1.10.0 a final judge at the regular level is unknown while any unit\'s criticality is unknown', () => {
+  const judge = (f, effort, anyCritical) => tierOK({ role: 'panel', panelType: 'final', model: PINS_110[f], effort }, anyCritical, undefined, R110, PINS_110);
+  for (const [f, effort, expected] of [['opus', 'xhigh', true], ['astra', 'xhigh', true], ['carbon', 'high', true],
+    ['astra', 'high', null], ['carbon', 'medium', null], ['sonnet', 'xhigh', false], ['neon', 'high', false]]) {
+    assert.equal(judge(f, effort, undefined), expected, `${f} ${effort}`);
+  }
+  assert.deepEqual([judge('carbon', 'medium', false), judge('carbon', 'medium', true)], [true, false]);
 });
 
 test('under 1.10.0 a Fable final judge fails the panel vendor rule', () => {

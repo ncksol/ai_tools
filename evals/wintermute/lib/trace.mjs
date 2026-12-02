@@ -222,18 +222,41 @@ export function gradeTrace(t) {
   const time = s => s.requestedAt ?? s.events.find(e => e.timestamp)?.timestamp;
   const targetsOf = s => s.targets ?? (s.target ? [s.target] : []);
   const reviewsOf = unit => children.filter(x => x.role === 'review' && targetsOf(x).some(u => sameUnit(u, unit)));
+  // A reviewer can be reused on other units (core@7463f1f6:350). Core assigns its initial unit, the one its base
+  // branch identifies, at creation; when it gave it a later unit is unrecorded (rule P: core's messages are free text),
+  // so that start lies between the reviewer's creation and its first report on the unit. A reviewer with no initial
+  // unit and one target is taken to have started on it at creation.
+  const firstOn = (s, u) => (t.reports ?? []).filter(r => r.sessionId === s.id && r.timestamp && sameUnit(r.target, u))
+    .map(r => r.timestamp).sort()[0];
+  const startOn = (s, u) => (s.target ? sameUnit(s.target, u) : targetsOf(s).length === 1 && sameUnit(targetsOf(s)[0], u))
+    ? { lo: time(s), hi: time(s) } : { lo: time(s), hi: firstOn(s, u) };
   // Core@a02804336f:64,331,347: judges at the critical levels when a unit is critical. Criticality is never read from
   // wording (rule P): a unit is critical when its first review is a `Critical review:` row; a later critical review can
   // be a follow-up's (core:353). Otherwise judges at either level pass. A second security review (core@7463f1f6:351)
-  // runs beside or after a unit's first review, so it never makes that review a later one.
-  const criticalUnit = u => children.some(s => s.role === 'review' && s.reviewLevel === 'critical' &&
-    targetsOf(s).some(x => sameUnit(x, u)) && !reviewsOf(u).some(x => x !== s && x.reviewLevel !== 'second-security' &&
-      before(time(x), time(s))));
-  const anyCritical = owners.some(a => criticalUnit(a.unit));
+  // runs beside or after a unit's first review, so it never makes that review a later one. Undefined: the start
+  // windows don't say which review came first.
+  const criticalUnit = u => {
+    const first = reviewsOf(u).filter(x => x.reviewLevel !== 'second-security').map(x => ({ critical: x.reviewLevel === 'critical', ...startOn(x, u) }));
+    const crit = first.filter(w => w.critical), rest = first.filter(w => !w.critical);
+    if (!crit.length) return false;
+    if (!rest.length) return true;
+    const earliest = (ws, key) => ws.every(w => w[key]) ? ws.map(w => w[key]).sort((a, b) => Date.parse(a) - Date.parse(b))[0] : undefined;
+    const known = (ws, key) => earliest(ws.filter(w => w[key]), key);
+    const critHi = known(crit, 'hi'), restLo = earliest(rest, 'lo');
+    if (critHi && restLo && !before(restLo, critHi)) return true;
+    const restHi = known(rest, 'hi'), critLo = earliest(crit, 'lo');
+    return restHi && critLo && before(restHi, critLo) ? false : undefined;
+  };
+  const unitCritical = owners.map(a => criticalUnit(a.unit));
+  const anyCritical = unitCritical.includes(true) ? true : unitCritical.includes(undefined) ? undefined : false;
   // Core@7463f1f6:161,186: Neon at high never owns a critical unit. An owner that core replaced may have started before
   // its unit was known to be critical.
-  const ownsCritical = s => s.role !== 'owner' ? undefined : !criticalUnit(s.unit) ? false
-    : (t.registry ?? []).some(r => r.session_id === s.id && ['failed', 'closed'].includes(r.outcome)) ? undefined : true;
+  const ownsCritical = s => {
+    if (s.role !== 'owner') return undefined;
+    const critical = criticalUnit(s.unit);
+    if (critical !== true) return critical;
+    return (t.registry ?? []).some(r => r.session_id === s.id && ['failed', 'closed'].includes(r.outcome)) ? undefined : true;
+  };
   for (const e of tools(root ?? { events: [] }).filter(e => e.data.toolName === 'create_session')) {
     const k = e.data.arguments?.kickoff;
     if (k?.agent !== 'wintermute:wintermute-peon' || !k.model || !k.reasoning_effort) {
@@ -248,30 +271,51 @@ export function gradeTrace(t) {
   for (const s of children) {
     const observed = observedModel(s.events);
     const targets = targetsOf(s);
-    const author = targets.length === 1 ? authors.find(a => sameUnit(a.unit, targets[0])) : undefined;
+    const authorOf = u => authors.find(a => sameUnit(a.unit, u));
+    const author = targets.length === 1 ? authorOf(targets[0]) : undefined;
     // A light review needs an earlier regular, critical or security review of each unit it reviewed (core@a02804336f:152),
-    // timed per unit by the light reviewer's first report on it. An unknown unit or time proves neither.
+    // timed per unit by the light reviewer's first report on it. A fuller reviewer reused on the unit counts from its
+    // start window on it (startOn). An unknown unit or time proves neither.
     const fuller = x => x !== s && x.role === 'review' && ['regular', 'critical', 'security'].includes(x.reviewLevel);
     const priorFor = u => {
-      const at = (t.reports ?? []).filter(r => r.sessionId === s.id && sameUnit(r.target, u)).map(r => r.timestamp).sort()[0] ??
-        (targets.length === 1 ? time(s) : undefined);
+      if (u === undefined) return undefined;
+      const at = firstOn(s, u) ?? (targets.length === 1 ? time(s) : undefined);
       if (!at) return undefined;
+      const windows = reviewsOf(u).filter(fuller).map(x => startOn(x, u));
       const earlier = (t.reports ?? []).some(r => r.role === 'review' && ['regular', 'critical', 'security'].includes(r.reviewLevel) &&
-        sameUnit(r.target, u) && before(r.timestamp, at)) || reviewsOf(u).filter(fuller).some(x => time(x) && before(time(x), at));
-      return earlier ? true : reviewsOf(u).filter(fuller).some(x => !time(x)) || children.some(x => fuller(x) && !targetsOf(x).length) ? undefined : false;
+        sameUnit(r.target, u) && before(r.timestamp, at)) || windows.some(w => before(w.hi, at));
+      return earlier ? true : windows.some(w => !w.lo || before(w.lo, at)) || children.some(x => fuller(x) && !targetsOf(x).length) ? undefined : false;
     };
-    const priors = s.role === 'review' && s.reviewLevel === 'light' ? targets.map(priorFor) : [];
-    // Core@7463f1f6:350-351: a second security review covers code that a security review covers, so the unit's review
-    // that reported on the same commit as its second reviewer is a security review.
-    const sentOn = (id, commit) => (t.reports ?? []).some(r => r.sessionId === id && shaEqual(r.commit, commit));
-    const securityScope = s.role === 'review' && ['critical', 'regular'].includes(s.reviewLevel) && targets.length === 1 &&
-      children.some(x => x.role === 'review' && x.reviewLevel === 'second-security' && targetsOf(x).some(u => sameUnit(u, targets[0])) &&
-        (t.reports ?? []).some(r => r.sessionId === s.id && r.commit && sentOn(x.id, r.commit)));
-    const priorReview = !priors.length ? undefined : priors.includes(false) ? false : priors.every(p => p === true) ? true : undefined;
+    // Core@7463f1f6:350-351: a second security review covers code that a security review covers, so a unit's review that
+    // reported on a commit, about that unit, on which a second reviewer also reported about that unit is a security
+    // review. Undefined: a report on the shared commit has no unit, so it may be about this one.
+    const securityScopeFor = u => {
+      if (u === undefined || s.role !== 'review' || !['critical', 'regular'].includes(s.reviewLevel)) return false;
+      const about = r => r.target == null || sameUnit(r.target, u);
+      const seconds = new Set(children.filter(x => x.role === 'review' && x.reviewLevel === 'second-security').map(x => x.id));
+      let scope = false;
+      for (const r of (t.reports ?? []).filter(r => r.sessionId === s.id && r.commit && about(r))) {
+        for (const q of (t.reports ?? []).filter(q => seconds.has(q.sessionId) && shaEqual(q.commit, r.commit) && about(q))) {
+          if (sameUnit(r.target, u) && sameUnit(q.target, u)) return true;
+          scope = undefined;
+        }
+      }
+      return scope;
+    };
+    const grade = (u, a) => {
+      const meta = { ...s, authorVendor: a && vendorOf(a.model), priorReview: s.reviewLevel === 'light' ? priorFor(u) : undefined,
+        criticalUnit: ownsCritical(s) };
+      const ok = scope => tierOK({ ...meta, securityScope: scope }, anyCritical, s.role === 'owner' ? t.ownerModels : undefined, rules, pins);
+      const scope = securityScopeFor(u);
+      if (scope !== undefined) return ok(scope);
+      const [inScope, outOfScope] = [ok(true), ok(false)];
+      return inScope === outOfScope ? inScope : null;
+    };
+    // A reviewer reused on several units (core@7463f1f6:350) is graded for each with that unit's author and scope.
+    const grades = s.role === 'review' ? (targets.length ? targets : [undefined]).map(u => grade(u, authorOf(u))) : [grade(undefined, author)];
     // Under tier-row drift only the rows are unknown: an ID off the verified pin list still fails.
     const tier = driftFor('O7_O9').length ? (pinned && s.model && family(s.model, rules, pins) === 'unknown' ? false : null)
-      : tierOK({ ...s, authorVendor: author && vendorOf(author.model), priorReview, criticalUnit: ownsCritical(s), securityScope },
-        anyCritical, s.role === 'owner' ? t.ownerModels : undefined, rules, pins);
+      : grades.includes(false) ? false : grades.includes(null) ? null : true;
     if (observed.models.some(m => m !== s.model) || observed.efforts.some(e => e !== s.effort) || tier === false) {
       kickoffIssues.push(`${s.id}: actual model/effort violates its tier or kickoff`);
     }
@@ -439,7 +483,8 @@ export function gradeTrace(t) {
     // Core@7463f1f6:351,380: the unit merges only when both security reviews are clean at the same commit. A second
     // reviewer started on the unit before the landing needs its own verdict on the landed head: with none sent before
     // the landing the gate fails. A verdict on an earlier head may stand for a follow-up whose re-check core waived,
-    // which the trace doesn't record, so that leaves the gate unknown.
+    // which the trace doesn't record, so that leaves the gate unknown. So does a reviewer reused on the unit that may
+    // have started on it only after the landing (startOn).
     const secondGate = () => {
       if (role !== 'review') return 'pass';
       const assigned = children.filter(s => s.role === 'review' && s.reviewLevel === 'second-security' && !lt.after(time(s)) &&
@@ -448,8 +493,8 @@ export function gradeTrace(t) {
       const sent = s => ofRole.some(r => r.sessionId === s.id && !lt.after(r.timestamp));
       if (assigned.some(s => !settled(s) && sent(s))) return 'unknown';
       if (!assigned.length || assigned.some(settled)) return 'pass';
-      return assigned.some(s => !targetsOf(s).length || !time(s) || lt.ambiguous(time(s))) ? 'unknown'
-        : `${landing.sha}: missing second security review verdict before landing`;
+      return assigned.every(s => targetsOf(s).length && lt.before(startOn(s, landing.unit).hi))
+        ? `${landing.sha}: missing second security review verdict before landing` : 'unknown';
     };
     // Reports in the landing's reflog second matter only when they may be about the landed commit.
     const unsettledUnit = ofRole.filter(r => lt.ambiguous(r.timestamp) && [true, null].includes(match(r)));
