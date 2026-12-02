@@ -12,7 +12,7 @@ Most deliverables are markdown prompts loaded by the Copilot CLI at runtime — 
 - Custom agents: `ghcp/agents/<agent-name>.agent.md` (single file, not a directory)
 - Plugins: `ghcp/plugins/<plugin-name>/` (self-contained bundle). An Agent Plugins 1.0 plugin (a `plugin.json` with `$schema`) keeps its agents in `com.github.copilot/agents/<agent-name>.agent.md` and its skills in `skills/<skill-name>/SKILL.md` at the plugin root, with no `skills` field in `plugin.json`
 - Marketplace manifest: `.github/plugin/marketplace.json` (repository root, one file for all plugins)
-- Evals: `evals/<area>/<eval-name>/` (a self-contained eval kit with its own `package.json`, scripts, tests and runbook)
+- Evals: `evals/<area>/<eval-name>/` (a self-contained eval kit with its own `package.json`, scripts, tests and runbook); the `wintermute` plugin's eval kit is `evals/wintermute/`
 
 Current contents:
 
@@ -53,6 +53,8 @@ Research skills:
 The eval runner's `batch init` preflight requires every recorded row from the latest earlier live batch with rows in the selected batches root to exist in the current `results.csv`, preventing repeated calibration from unlanded driver results. Empty and rehearsal batches do not hide that batch. Only an explicit `--ignore-results-batch <id>` overrides missing rows for a deliberately abandoned batch; the planner still reads results only from `results.csv`.
 
 Started eval runs that end without scoring also archive their logs at `void` or `done`. The lost-evidence cleanup block has two narrow exceptions: historical runs with matching deletion/absence receipts and no remaining artifacts report LOST as information; an explicit `--accept-lost <run> --yes` journals acceptance for that run identity and permits other eligible deletions while keeping session originals. Agents use this acceptance only when the user explicitly requests it for that run.
+
+- `wintermute` — the eval kit for the `wintermute` plugin, which it reads from the same checkout: the in-container driver, the host side (`scripts/run-host.mjs`), the trace grader (`lib/trace.mjs` and `lib/policy.mjs`), comparisons, task instructions and seeds, kickoff prompts, and a public fixture task (`tasks/fixture/`) that is never scored. Hidden tests (`tasks/*/tests/`), reference solutions (`tasks/*/solution/`), baselines, results and transcripts are kept in a private holdout repository and never go into this one; only the fixture task has its own `tests/` and `solution/`. The grader encodes each plugin release's rules (`RELEASES` and `KNOWN_REFS` in `lib/policy.mjs`, with `ai_tools` commits, and the core agents in `test/fixtures/core-agent/`): a change to the tier table in `wintermute-core.agent.md`, or a new model family, leaves the affected checks incomplete until the grader encodes it. The `eval-validate` workflow runs the kit's unit tests and the fixture task on every PR, forks included, with a read-only token and no secrets. Runbook: `evals/wintermute/README.md`.
 
 When adding a new skill, create `ghcp/skills/<kebab-name>/SKILL.md`. When adding a new agent, create `ghcp/agents/<kebab-name>.agent.md`; an agent that belongs to the orchestrator family goes in `ghcp/plugins/wintermute/com.github.copilot/agents/` instead. When adding a new plugin, see the plugin conventions below.
 
@@ -133,7 +135,7 @@ Agent files (`ghcp/agents/<name>.agent.md`, or `com.github.copilot/agents/<name>
 - Skills and loose agents in `ghcp/agents/` have nothing to build, test, or lint. Validation = read the changed `SKILL.md` / `.agent.md` and any supporting files it links to, and confirm frontmatter parses, links resolve and the structure matches the conventions above.
 - Plugins **do** have tests. After touching anything under `ghcp/plugins/<name>/` or the root `.github/plugin/marketplace.json`, run `npm test && npm run validate` from that plugin's directory. That includes any edit to the orchestrator agents in `wintermute`.
 - For `wintermute`, also run `npm run check:layout` from its directory after any change under `ui/`; every view and every cockpit state must report 0 issues.
-- Eval kits have tests. After touching anything under `evals/orchestrator/expense-claims/`, run `npm test && npm run check` from that directory. `npm run check` runs the kit's local acceptance checks.
+- Eval kits have tests. After touching anything under `evals/orchestrator/expense-claims/`, run `npm test && npm run check` from that directory. `npm run check` runs the kit's local acceptance checks. After touching anything under `evals/wintermute/`, run `npm test && node scripts/oracle.mjs fixture` from that directory.
 - Agents run `npm run batch -- cleanup` with `--yes` or `--force` only when the user explicitly asks for that action for that batch. Cleanup is a manual option after results review, never an automatic follow-up to an eval.
 - Orchestrator eval runs are top-level sessions. The user starts them, or the `eval-runner` driver starts them as detached top-level sessions (`create_session` with `detached: true`) in an overnight batch the user launched. Never start one as a child session, never start one any other way, and never create a run repo (`new-run` without `--dry-run`) without the user's approval; launching a batch is that approval for the batch's runs.
 - Commits in this repo follow the user's global policy (no `Co-authored-by` trailers).
