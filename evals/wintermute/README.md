@@ -100,12 +100,13 @@ without `registry`, such as the 1.6.0 pin, ends every `eval-run` job
 `image_unavailable`. To publish an image, dispatch `eval-image`
 (`.github/workflows/eval-image.yml`) on `main`. It builds `eval-container/`
 from `main` with `--pull` and `--provenance=false` for linux/arm64, pushes the
-new tag `main-<first 12 hex digits of the commit>` (it fails rather than move an
-existing tag), and prints a pin from `node scripts/image.mjs pin-remote <tag>`,
+tag `main-<first 12 hex digits of the commit>`, and prints a pin from `node scripts/image.mjs pin-remote <tag>`,
 which reads the pushed index and manifest bytes and checks that they name the
 image it built. That pin has `registry` and no `backup`, and the job changes no
-pin: commit it as `image-pin.json` in a PR. The package must be public for the
-anonymous pull, which can't be undone.
+pin: commit it as `image-pin.json` in a PR. The tag is only a label: a second
+dispatch on the same commit overwrites it. Runs pull only the digest in
+`image-pin.json`, never a tag, so an overwritten tag can't change what a run
+uses. The package must be public for the anonymous pull, which can't be undone.
 
 ## Model credential
 
@@ -346,8 +347,10 @@ its head after reading its diff, and pin `main` again after it merges.
   pinned workflow. Its files are named by run id, run attempt, task, trial and
   harness attempt.
 - **report**: first repeats the pin's proof (`gate.mjs recheck --pin-only`),
-  then drops any record that a later attempt of the same key replaced (start
-  markers, below). See "Reports and baseline promotion" below.
+  without its token, as the run job does. It then downloads every record
+  artifact of the run in one merged download: each archive holds
+  `<artifact name>/record.json`, so each record lands in its own named folder
+  however many artifacts match. See "Reports and baseline promotion" below.
 - **reject** (`permissions: {}`): for an input that a proven pin rejects
   (`invalid_input`, `sha_not_allowed`, `head_mismatch`,
   `baseline_not_allowed`). It fetches the pinned kit without a token, checks
@@ -367,11 +370,17 @@ and reject jobs repeat the pin's proof. A failed recheck ends that job with the
 code in its summary: a run job's record then says `host_error` (trials) or
 `check_failed` (check), and the report and reject jobs post nothing.
 
+A PR head used as the pin must not move, by a push or a merge, until the report
+job ends. Otherwise the report job's recheck answers `pin_not_allowed`, and
+nothing is posted or committed for the trials that already ran. A pin on `main`
+isn't affected.
+
 ### The run job
 
-The run job first uploads a start marker
-(`eval-started_<run>_<attempt>_<key>`), checks out the pinned kit and repeats
-the gate's decision. Only then does it check out the input `sha` (only
+The run job first fetches the pinned kit and repeats the gate's decision, all
+without its token: the fetch, the Node setup (`token: ''`) and the decision's
+API reads are anonymous reads of the public repository. Only then does it check
+out the input `sha` (only
 `ghcp/plugins/wintermute` and `evals/wintermute/tasks`) and the holdout's
 `tasks/`, all without persisted credentials. Then:
 
@@ -402,12 +411,6 @@ gets that step's code: `stage_failed`, `image_unavailable`, `image_mismatch`,
 ends `credential_missing` before any model call and never counts as a pass. The
 trial gets the secret only when `run-record.mjs secret` found its format valid,
 so a malformed one also ends `credential_missing`, with a warning.
-
-**Start markers.** A key's record from an attempt older than that key's newest
-start marker describes an execution a later attempt replaced, for example a
-rerun whose record upload failed. The report job deletes such records
-(`scripts/prune-records.mjs`, `lib/run-attempts.mjs`) before it builds the
-report, so the key shows as missing, never as an older success.
 
 The record is one small JSON file per job. It holds only numbers, fixed codes,
 task ids, SHAs and digests. `lib/run-record.mjs` copies a field only when the
@@ -457,9 +460,12 @@ image, and the plumbing run needs the network and the oracles. The checks are:
   of the image must fail the config check);
 - `network_host`, `network_container` and `network_ipv6`;
 - `memory`: `scripts/memory-check.mjs` fills a container with the trial limits,
-  tmpfs and shm included, until the cgroup kills it. It passes only if the fill
-  reported finishing the tmpfs and shm fills and then allocating memory before
-  the kill, the host had no OOM kill, and it stayed responsive;
+  tmpfs and shm included, until the cgroup kills it. The fill reports each
+  64 MiB it keeps. It passes only if the fill reported finishing the tmpfs and
+  shm fills and then allocating memory before the kill, the total it reached is
+  within 512 MiB below the `--memory` cap and not above it (so a container with
+  a lower cap, or no cap, fails), the host had no OOM kill, and it stayed
+  responsive;
 - `markers`: `scripts/marker-check.mjs` plants synthetic markers in the staged
   hidden files, the oracle results and Docker's environment. It plants a control
   marker in `/input`, then scans a trial container started with `run-host`'s own

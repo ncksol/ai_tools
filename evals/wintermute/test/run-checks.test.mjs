@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { freeBytes, dockerRootDir, hostOomLines, memoryPassed, fillMilestones, makeMarkers, markerVerdict, gitConfigLeaks, MEMORY_FILL_SCRIPT }
-  from '../lib/run-checks.mjs';
+import { freeBytes, dockerRootDir, hostOomLines, memoryPassed, fillMilestones, makeMarkers, markerVerdict, gitConfigLeaks, MEMORY_FILL_SCRIPT,
+  memoryCapMiB, FILL_HEADROOM_MIB } from '../lib/run-checks.mjs';
+import { TRIAL_LIMITS } from '../lib/launch.mjs';
 
 const scanner = fileURLToPath(new URL('../lib/marker-scan.mjs', import.meta.url));
 
@@ -25,19 +26,52 @@ test('memory passes only on a cgroup kill with no host OOM and a responsive host
   const after = `${before}\n[2.0] Memory cgroup out of memory: Killed process 42 (node)\n[3.0] Out of memory: Killed process 7 (runner)`;
   assert.deepEqual(hostOomLines(before, after), ['[3.0] Out of memory: Killed process 7 (runner)']);
   assert.deepEqual(hostOomLines(before, `${before}\n[2.0] Memory cgroup out of memory: Killed process 42 (node)`), []);
-  const full = fillMilestones('tmpfs filled\nshm filled\n512 MiB allocated\n1024 MiB allocated\n');
-  assert.deepEqual(full, { tmpfsFilled: true, shmFilled: true, allocatedMiB: 1024 });
+  const full = fillMilestones('tmpfs filled\nshm filled\n2496 MiB allocated\n2560 MiB allocated\n');
+  assert.deepEqual(full, { tmpfsFilled: true, shmFilled: true, allocatedMiB: 2560 });
   const good = { oomKilled: true, hostOom: false, maxLagMs: 150, ...full };
   assert.equal(memoryPassed(good), true);
   for (const bad of [{ oomKilled: false }, { hostOom: true }, { maxLagMs: 2000 }, { maxLagMs: null },
     // A kill before the fill reached shm and the Buffers didn't exercise the limit.
     fillMilestones('tmpfs filled\n'), fillMilestones('tmpfs filled\nshm filled\n'), fillMilestones(''),
-    fillMilestones('shm filled\n512 MiB allocated\n'), fillMilestones('512 MiB allocated\ntmpfs filled\nshm filled\n')]) {
+    fillMilestones('shm filled\n512 MiB allocated\n'), fillMilestones('512 MiB allocated\ntmpfs filled\nshm filled\n'),
+    // Killed well short of the 5 GiB cap (a 4 GiB cap can't get past 4032 MiB: the fill's own 64 MiB chunk is uncounted),
+    // or filled past it, so the cap that killed it isn't the configured one.
+    { allocatedMiB: 512 }, { allocatedMiB: 4032 - 2400 }, { allocatedMiB: 5120 - FILL_HEADROOM_MIB - 2400 - 64 },
+    { allocatedMiB: 5120 - 2400 + 64 }]) {
     assert.equal(memoryPassed({ ...good, ...bad }), false, JSON.stringify(bad));
   }
-  // The fill is CommonJS for `node -e` in the image (parsed here, not run).
-  assert.doesNotThrow(() => new Function('require', MEMORY_FILL_SCRIPT));
+  assert.equal(memoryPassed({ ...good, allocatedMiB: 5120 - FILL_HEADROOM_MIB - 2400 }), true, 'the lowest total that passes');
+  assert.equal(memoryPassed({ ...good, allocatedMiB: 5120 - 2400 }), true, 'the highest total that passes');
+  assert.equal(memoryPassed({ ...good, allocatedMiB: 1024 }, 3600), true, 'the cap is a parameter');
+  assert.equal(memoryPassed({ ...good, allocatedMiB: 1024 }), false);
   assert.match(MEMORY_FILL_SCRIPT, /\/run\/eval\/memory-fill/);
+});
+
+test('the memory cap comes from the trial limits', () => {
+  assert.equal(memoryCapMiB(TRIAL_LIMITS), 5120);
+  assert.equal(memoryCapMiB(['--memory', '4g']), 4096);
+  assert.equal(memoryCapMiB(['--cpus', '2', '--memory', '4608m']), 4608);
+  for (const limits of [[], ['--memory'], ['--memory', '5'], ['--memory', '5t'], ['--memory', '1.5g']])
+    assert.throws(() => memoryCapMiB(limits), /memory cap/, JSON.stringify(limits));
+});
+
+test('the fill reports every 64 MiB it allocates, so the total it reached is known to within one chunk', () => {
+  // Runs the CommonJS fill with a fake fs and a Buffer that the "cgroup" refuses after a set amount.
+  const run = limitMiB => {
+    const lines = [], files = [];
+    let allocated = 0;
+    const fakeBuffer = { alloc: size => { allocated += size; if (allocated > limitMiB * 1024 ** 2) throw new Error('killed'); return { length: size }; } };
+    const fakeFs = { openSync: file => { files.push(file); return 3; }, writeSync: () => {}, closeSync: () => {} };
+    assert.throws(() => new Function('require', 'Buffer', 'console', MEMORY_FILL_SCRIPT)(
+      () => fakeFs, fakeBuffer, { log: line => lines.push(String(line)) }), /killed/);
+    assert.deepEqual(files, ['/run/eval/memory-fill', '/dev/shm/memory-fill']);
+    return fillMilestones(lines.join('\n'));
+  };
+  // The first 64 MiB is the shared write chunk; each later 64 MiB is a kept Buffer.
+  assert.equal(run(64 + 2 * 64).allocatedMiB, 128);
+  assert.equal(run(64 + 2 * 64 + 63).allocatedMiB, 128);
+  assert.equal(run(64 + 40 * 64).allocatedMiB, 2560);
+  assert.deepEqual(run(64), { tmpfsFilled: true, shmFilled: true, allocatedMiB: 0 });
 });
 
 test('the marker verdict needs the control marker and no other', () => {

@@ -65,13 +65,17 @@ export function checkStagedLimits(config) {
   return config;
 }
 
-// Returns { tasks, hiddenDigest, files }; the holdout checkout is gone afterwards, whether or not staging worked.
+// Where the commit under test keeps its tasks, below its checkout root.
+const SOURCE_TASKS = Object.freeze(['evals', 'wintermute', 'tasks']);
+
+// `source` and `holdout` are the two checkout roots. Returns { tasks, hiddenDigest, files }; the holdout checkout is
+// gone afterwards, whether or not staging worked.
 export function stageTasks({ kit, source, holdout, tasks, validate }) {
   try {
     const files = [];
     for (const id of tasks) {
-      const from = path.join(source, 'tasks', id), dest = path.join(kit, 'tasks', id);
-      if (!directory(source, 'tasks', id)) throw new Error(`Task ${id} is not in the commit under test`);
+      const from = path.join(source, ...SOURCE_TASKS, id), dest = path.join(kit, 'tasks', id);
+      if (!directory(source, ...SOURCE_TASKS, id)) throw new Error(`Task ${id} is not in the commit under test`);
       fs.rmSync(dest, { recursive: true, force: true });
       fs.mkdirSync(dest, { recursive: true });
       for (const item of TASK_INPUTS) {

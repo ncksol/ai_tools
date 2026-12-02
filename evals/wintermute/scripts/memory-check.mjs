@@ -4,7 +4,7 @@ import { ROOT } from '../lib/tasks.mjs';
 import { readImagePin, verifiedImageId } from '../lib/image.mjs';
 import { TRIAL_LIMITS } from '../lib/launch.mjs';
 import { parseFlags, readFact, writeFact } from '../lib/run-facts.mjs';
-import { MEMORY_FILL_SCRIPT, fillMilestones, hostOomLines, memoryPassed } from '../lib/run-checks.mjs';
+import { MEMORY_FILL_SCRIPT, fillMilestones, hostOomLines, memoryCapMiB, memoryPassed } from '../lib/run-checks.mjs';
 
 // eval-run mode=check: fill a container with the trial limits (tmpfs and shm included) until the cgroup kills it,
 // and show the host didn't run out of memory and stayed responsive. Writes the `memory` fact. It runs the verified
@@ -33,11 +33,12 @@ spawnSync('docker', ['rm', '--force', name], { stdio: 'ignore', timeout: 60000 }
 const after = dmesg();
 const oomKilled = inspect.status === 0 ? inspect.stdout.trim() === 'true' : null;
 const hostLines = before === null || after === null ? null : hostOomLines(before, after);
-const fact = { oomKilled, hostOom: hostLines === null ? null : hostLines.length > 0, maxLagMs, exitCode: exit,
+const capMiB = memoryCapMiB(TRIAL_LIMITS);
+const fact = { oomKilled, hostOom: hostLines === null ? null : hostLines.length > 0, maxLagMs, exitCode: exit, capMiB,
   ...fillMilestones(stdout) };
-fact.passed = memoryPassed(fact);
+fact.passed = memoryPassed(fact, capMiB);
 writeFact(facts, 'memory', fact);
 console.log(`Memory check: container exit ${exit}, tmpfs filled ${fact.tmpfsFilled}, shm filled ${fact.shmFilled}, ` +
-  `${fact.allocatedMiB} MiB allocated, OOM-killed ${oomKilled}, host OOM ${fact.hostOom}, ` +
+  `${fact.allocatedMiB} MiB allocated (cap ${capMiB} MiB), OOM-killed ${oomKilled}, host OOM ${fact.hostOom}, ` +
   `max event-loop lag ${maxLagMs} ms: ${fact.passed ? 'pass' : 'FAIL'}`);
 if (!fact.passed) process.exitCode = 1;

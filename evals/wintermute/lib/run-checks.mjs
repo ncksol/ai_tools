@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { TRIAL_LIMITS } from './launch.mjs';
 
 // Pure parts of eval-run's mode=check probes (scripts/memory-check.mjs, scripts/marker-check.mjs, run-record disk).
 
@@ -22,16 +23,27 @@ export function dockerRootDir(exec = execFileSync) {
 export const MIN_FREE_BYTES = 5 * 1024 ** 3;
 
 // The memory fill run inside a trial-limited container: the tmpfs and shm almost full, then Buffers until the cgroup
-// kills it. It prints progress, so a fill that ends without a kill is visible.
+// kills it. It prints each 64 MiB it keeps, so how far it got is known to within one Buffer.
+const TMPFS_FILL_MIB = 1900, SHM_FILL_MIB = 500;
 export const MEMORY_FILL_SCRIPT = `'use strict';
 const fs = require('fs');
 const chunk = Buffer.alloc(64 * 1024 * 1024, 1);
 const fill = (file, bytes) => { const fd = fs.openSync(file, 'w'); for (let n = 0; n < bytes; n += chunk.length) fs.writeSync(fd, chunk); fs.closeSync(fd); };
-fill('/run/eval/memory-fill', 1900 * 1024 * 1024); console.log('tmpfs filled');
-fill('/dev/shm/memory-fill', 500 * 1024 * 1024); console.log('shm filled');
+fill('/run/eval/memory-fill', ${TMPFS_FILL_MIB} * 1024 * 1024); console.log('tmpfs filled');
+fill('/dev/shm/memory-fill', ${SHM_FILL_MIB} * 1024 * 1024); console.log('shm filled');
 const keep = [];
-for (let i = 1; ; i++) { keep.push(Buffer.alloc(64 * 1024 * 1024, 1)); if (i % 8 === 0) console.log(i * 64 + ' MiB allocated'); }
+for (let i = 1; ; i++) { keep.push(Buffer.alloc(64 * 1024 * 1024, 1)); console.log(i * 64 + ' MiB allocated'); }
 `;
+
+// The trial container's memory cap in MiB, from its `--memory` limit.
+export function memoryCapMiB(limits = TRIAL_LIMITS) {
+  const value = limits[limits.indexOf('--memory') + 1];
+  const match = limits.includes('--memory') && /^([1-9][0-9]*)([mg])$/.exec(String(value));
+  if (!match) throw new Error(`Invalid memory cap in the trial limits: ${JSON.stringify(value ?? null)}`);
+  return Number(match[1]) * (match[2] === 'g' ? 1024 : 1);
+}
+// What the fill can't count: Node itself, its 64 MiB write chunk and the Buffer that was being allocated at the kill.
+export const FILL_HEADROOM_MIB = 512;
 
 // Kernel log lines that show the host itself ran out of memory, among the lines new since `before`. A cgroup OOM kill
 // ("Memory cgroup out of memory: Killed process") is the expected outcome and doesn't count.
@@ -53,10 +65,15 @@ export function fillMilestones(stdout) {
   return result;
 }
 export const MAX_LAG_MS = 2000;
-// A pass needs the cgroup kill after the fill filled the tmpfs and shm and then allocated Buffers on top.
-export const memoryPassed = ({ oomKilled, hostOom, maxLagMs, tmpfsFilled, shmFilled, allocatedMiB }) =>
-  oomKilled === true && hostOom === false && Number.isFinite(maxLagMs) && maxLagMs < MAX_LAG_MS &&
-  tmpfsFilled === true && shmFilled === true && Number.isInteger(allocatedMiB) && allocatedMiB > 0;
+// A pass needs the cgroup kill after the fill filled the tmpfs and shm and then allocated Buffers on top, with the
+// total it reached within FILL_HEADROOM_MIB below the configured cap: a kill well short of the cap, or a fill past it,
+// means some other limit was at work.
+export function memoryPassed({ oomKilled, hostOom, maxLagMs, tmpfsFilled, shmFilled, allocatedMiB }, capMiB = memoryCapMiB()) {
+  const filledMiB = TMPFS_FILL_MIB + SHM_FILL_MIB + allocatedMiB;
+  return oomKilled === true && hostOom === false && Number.isFinite(maxLagMs) && maxLagMs < MAX_LAG_MS &&
+    tmpfsFilled === true && shmFilled === true && Number.isInteger(allocatedMiB) && allocatedMiB > 0 &&
+    filledMiB >= capMiB - FILL_HEADROOM_MIB && filledMiB <= capMiB;
+}
 
 // One random marker per name. The scan inside the container must find `control` (planted in /input) and nothing else.
 export function makeMarkers(names) {

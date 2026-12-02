@@ -7,7 +7,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { ROOT } from '../lib/tasks.mjs';
 import { readImagePin, verifyPinnedImage, pinnedIds, pinImage, readTarFiles, REGISTRY_REPOSITORY, pullPinned, mismatchRefused, verifiedImageId,
-  pinRemote, tagFree } from '../lib/image.mjs';
+  pinRemote } from '../lib/image.mjs';
 
 // The 1.6.0 baseline's pin (run 45023314517), kept as a fixture so that a new image-pin.json doesn't break these tests:
 // the runner's image is index ba9994f2, whose arm64 manifest 1d4575d9 names config e2c5e190; a restore from the backup
@@ -241,18 +241,4 @@ test('pin-remote pins a pushed tag from its raw manifests and checks it is the i
     imageId: host(INDEX) }), /don't hash to it/);
   assert.throws(() => pinRemote(tag, { platform: 'linux/amd64', docker: registry().docker, imageId: host(INDEX) }), /no single linux\/amd64/);
   assert.throws(() => pinRemote(tag, { platform: 'linux/arm64', docker: registry().docker, imageId: host(OLDER) }), /is not the pinned eval image/);
-});
-
-test('eval-image pushes a tag only after an authoritative not-found; any other lookup error stops it', () => {
-  const tag = `${REGISTRY_REPOSITORY}:main-0123456789ab`;
-  const failing = stderr => () => { throw Object.assign(new Error(`Command failed: docker manifest inspect ${tag}`), { stderr }); };
-  const run = recorder(() => '{}');
-  assert.equal(tagFree(tag, { docker: run.docker }), false);
-  assert.deepEqual(run.calls, [['manifest', 'inspect', tag]]);
-  for (const stderr of [`no such manifest: ${tag}\n`, 'manifest unknown: manifest unknown\n', 'name unknown: repository name not known to registry\n'])
-    assert.equal(tagFree(tag, { docker: failing(stderr) }), true, stderr);
-  for (const stderr of ['denied: denied\n', 'unauthorized: authentication required\n', 'Get "https://ghcr.io/v2/": net/http: TLS handshake timeout\n',
-    'received unexpected HTTP status: 503 Service Unavailable\n', ''])
-    assert.throws(() => tagFree(tag, { docker: failing(stderr) }), /Can't tell whether/, stderr);
-  assert.throws(() => tagFree(`${REGISTRY_REPOSITORY}:no such manifest`, { docker: failing('timeout\n') }), /Can't tell whether/);
 });

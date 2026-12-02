@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { ROOT } from '../lib/tasks.mjs';
-import { readImagePin, verifyPinnedImage, pinImage, pullPinned, mismatchRefused, pinRemote, tagFree } from '../lib/image.mjs';
+import { readImagePin, verifyPinnedImage, pinImage, pullPinned, mismatchRefused, pinRemote } from '../lib/image.mjs';
 import { parseFlags, writeFact } from '../lib/run-facts.mjs';
 import { freeBytes, dockerRootDir } from '../lib/run-checks.mjs';
 
@@ -18,10 +18,6 @@ if (command === 'verify') {
   if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `id=${id}\n`);
 } else if (command === 'pin' && ref) {
   printPin(pinImage(ref, { platform: readImagePin(ROOT).platform }));
-} else if (command === 'tag-free' && ref) {
-  // eval-image: exits 0 only when the registry says the tag doesn't exist.
-  if (tagFree(ref)) console.log(`${ref} is free`);
-  else { console.error(`::error::${ref} already exists; tags never move`); process.exitCode = 1; }
 } else if (command === 'pin-remote' && ref) {
   // eval-image: the pin for the tag it just pushed, with the registry digest eval-run pulls.
   printPin(pinRemote(ref, { platform: readImagePin(ROOT).platform }));
@@ -46,4 +42,4 @@ if (command === 'verify') {
     console.log(`Pulled ${pin.registry.repository}@${pulled.digest}: config ${pulled.config}, id ${pulled.id}` +
       `${refused === null ? '' : `; another config ${refused ? 'is refused' : 'was NOT refused'}`}; ${afterPullBytes ?? 'unknown'} bytes free`);
   }
-} else throw new Error('Usage: image.mjs verify [REF] | pin REF | tag-free REF | pin-remote REF | pull --facts DIR');
+} else throw new Error('Usage: image.mjs verify [REF] | pin REF | pin-remote REF | pull --facts DIR');

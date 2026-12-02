@@ -1,8 +1,9 @@
 name: eval-image
 
-# Builds the Wintermute eval image from main's public files and pushes it to GHCR under a new tag. It never moves a
-# tag and changes no pin: the printed pin goes into evals/wintermute/image-pin.json in a reviewed PR
-# (evals/wintermute/README.md, "Pinned eval image").
+# Builds the Wintermute eval image from main's public files and pushes it to GHCR as main-<12 hex>. The tag is only a
+# label: a second dispatch on the same commit overwrites it, and runs pull only the digest in image-pin.json. It changes
+# no pin: the printed pin goes into evals/wintermute/image-pin.json in a reviewed PR (evals/wintermute/README.md,
+# "Pinned eval image").
 
 on:
   workflow_dispatch:
@@ -35,11 +36,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - name: Build and push a new tag
+      - name: Build and push
         run: |
           ref="$REPOSITORY:main-${GITHUB_SHA:0:12}"
-          # Pushes only after the registry says the tag doesn't exist; any other lookup error stops the job.
-          node evals/wintermute/scripts/image.mjs tag-free "$ref"
           docker build --pull --provenance=false --sbom=false --platform linux/arm64 \
             --label "org.opencontainers.image.source=https://github.com/ncksol/ai_tools" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \

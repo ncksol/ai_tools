@@ -10,7 +10,8 @@ name: eval-run
 # its token can't read the holdout, and it reads ai_tools as public data. A gate decision can go stale (a queued job, or
 # a rerun after the PR moved on), so each protected job checks it again first: a run job repeats the whole decision
 # before it touches `sha`, the holdout or the model PAT; the report and reject jobs repeat the pin's proof before they
-# touch the holdout, a write token or the comment PAT.
+# touch the holdout, a write token or the comment PAT. The run and report jobs make that check anonymously, before
+# anything uses their token.
 #
 # Three endings: accepted (run, then report: results branch and comment); an input rejected by a proven pin (reject:
 # only a comment, no holdout access); a rejected pin or a gate error (the gate job fails, with the code in its summary,
@@ -133,27 +134,18 @@ jobs:
         run: |
           [[ "$PIN" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::job.workflow_sha is not a full SHA'; exit 1; }
           { echo "EVAL_PIN_SHA=$PIN"; echo "FACTS=$RUNNER_TEMP/eval-facts"; echo "EVAL_RESULTS_ROOT=$RUNNER_TEMP/eval-results"; } >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/eval-started" && echo started > "$RUNNER_TEMP/eval-started/started"
-      # Before anything protected runs, this attempt says it started this key. The report job then drops any older
-      # attempt's record of the key, so a rerun whose record upload failed is missing, never an older success.
-      - name: Mark this attempt as started
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: eval-started_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.key }}
-          path: ${{ runner.temp }}/eval-started/started
-          retention-days: 7
-          if-no-files-found: error
-      - name: Check out the pinned kit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ncksol/ai_tools
-          ref: ${{ job.workflow_sha }}
-          path: pinned
-          persist-credentials: false
-          sparse-checkout: evals/wintermute
+      # Until the recheck below succeeds, nothing uses the job's token: the kit is fetched, Node set up and the
+      # recheck's API reads made anonymously, from the public repository.
+      - name: Fetch the pinned kit without a token
+        run: |
+          git init -q pinned
+          git -C pinned fetch -q --depth 1 --no-tags https://github.com/ncksol/ai_tools.git "$EVAL_PIN_SHA"
+          git -C pinned checkout -q --detach FETCH_HEAD
+          [[ "$(git -C pinned rev-parse HEAD)" == "$EVAL_PIN_SHA" ]]
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22.23.5
+          token: ''
       # The gate's decision may be stale: this job may have waited in the queue, or be a rerun. Repeat it now, with the
       # same inputs, and go on only if this key is still accepted. Every later protected step needs this to succeed.
       - name: Check the gate's decision again
@@ -165,7 +157,6 @@ jobs:
           EVAL_INPUT_TRIALS: ${{ inputs.trials }}
           EVAL_INPUT_BASELINE: ${{ inputs.baseline }}
           EVAL_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          GH_TOKEN: ${{ github.token }}
         run: node "$KIT/scripts/gate.mjs" recheck
       - name: Check out the commit under test
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -186,7 +177,7 @@ jobs:
           sparse-checkout: tasks
       - name: Stage the tasks and remove the holdout checkout
         id: stage
-        run: node "$KIT/scripts/stage.mjs" --kit "$KIT" --source source/evals/wintermute --holdout holdout --facts "$FACTS"
+        run: node "$KIT/scripts/stage.mjs" --kit "$KIT" --source source --holdout holdout --facts "$FACTS"
       - name: Pull the pinned image by digest
         id: image
         if: ${{ !cancelled() && steps.recheck.outcome == 'success' && (inputs.mode == 'check' || steps.stage.outcome == 'success') }}
@@ -258,13 +249,17 @@ jobs:
             "markers":"${{ steps.markers.outcome }}","plumbing":"${{ steps.plumbing.outcome }}",
             "trial":"${{ steps.trial.outcome }}","disk":"${{ steps.disk.outcome }}",
             "evidence":"${{ steps.evidence.outcome }}"}
-        run: node "$KIT/scripts/run-record.mjs" build --facts "$FACTS" --results "$EVAL_RESULTS_ROOT" --out "$RUNNER_TEMP/eval-record"
+        run: >-
+          node "$KIT/scripts/run-record.mjs" build --facts "$FACTS" --results "$EVAL_RESULTS_ROOT"
+          --out "$RUNNER_TEMP/eval-upload/eval-records_${EVAL_RUN_ID}_${EVAL_RUN_ATTEMPT}_${EVAL_KEY}"
+      # The archive holds <artifact name>/record.json, so the report job's merged download puts every record in its own
+      # named folder however many artifacts match (test/run-artifacts.test.mjs).
       - name: Upload the record
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: eval-records_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.key }}
-          path: ${{ runner.temp }}/eval-record/record.json
+          path: ${{ runner.temp }}/eval-upload
           retention-days: 7
           if-no-files-found: error
 
@@ -298,13 +293,14 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22.23.5
+          token: ''
       # Before the holdout checkout, the write token or the comment PAT: the pin must still be on main or the head of an
-      # open PR. This job never runs `sha`, so the pin's proof is all it needs.
+      # open PR. This job never runs `sha`, so the pin's proof is all it needs. Like the kit fetch and Node setup, the
+      # recheck runs without the job's token.
       - name: Check the pin again
         id: recheck
         env:
           EVAL_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          GH_TOKEN: ${{ github.token }}
         run: node kit/evals/wintermute/scripts/gate.mjs recheck --pin-only
       - name: Check out the holdout's baselines
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -312,23 +308,14 @@ jobs:
           ref: ${{ github.sha }}
           path: holdout
           sparse-checkout: baselines
+      # Merged: each archive already holds its own <artifact name>/record.json. Without merge-multiple the pinned action
+      # still flattens a sole match into records/, so the layout would depend on how many artifacts match.
       - name: Download the run records (untrusted)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: eval-records_${{ github.run_id }}_*
           path: records
-          merge-multiple: false
-      - name: Download the start markers (untrusted)
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: eval-started_${{ github.run_id }}_*
-          path: started
-          merge-multiple: false
-      # A key's record from an older attempt than its newest start describes an execution that a later one replaced.
-      - name: Drop records that a later attempt replaced
-        run: |
-          mkdir -p records started
-          node kit/evals/wintermute/scripts/prune-records.mjs --records records --started started
+          merge-multiple: true
       - name: Build the report
         id: build
         run: node kit/evals/wintermute/scripts/report.mjs build --records records --holdout holdout --out report

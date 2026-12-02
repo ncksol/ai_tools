@@ -188,18 +188,6 @@ export function mismatchRefused(pin, { image, docker = dockerCli(), imageId = do
   }
 }
 
-// eval-image: whether a tag is free to push. Only an authoritative not-found frees it: the Docker CLI's "no such
-// manifest" or the registry's MANIFEST_UNKNOWN or NAME_UNKNOWN in the error output. An existing tag, or any other error
-// (auth, network, a 5xx), never lets a push go ahead: tags never move.
-export function tagFree(ref, { docker = dockerCli() } = {}) {
-  try { docker('manifest', 'inspect', ref); return false; }
-  catch (error) {
-    const stderr = String(error.stderr ?? '');
-    if (/no such manifest|manifest unknown|name unknown/i.test(stderr)) return true;
-    throw new Error(`Can't tell whether ${ref} exists: ${stderr.trim().split('\n')[0] || 'no error output'}`);
-  }
-}
-
 // eval-image: the pin for a tag just pushed to REGISTRY_REPOSITORY. It keeps the raw index (if any) and platform
 // manifest bytes, so readImagePin can resolve registry.digest to the config, and it checks that config is the image
 // that was built on this host. Prints nothing secret: the registry is reached with the job's Docker login.
