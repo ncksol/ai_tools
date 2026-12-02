@@ -7,11 +7,13 @@ import { PATTERNS, REJECTION_CODES, SCHEMAS } from './eval-run-codes.mjs';
 // eval-run's gate (decision 6 of ncksol/ai_tools#163): validates the dispatch inputs and proves that the commit under
 // test and the pinned eval-run commit are each on main, or the head of an open ncksol/ai_tools PR, before the run job
 // gets a secret or the hidden files. It runs pinned code only and never runs or checks out the commit under test.
+// `recheck` repeats the proof at the start of each run job, and the pin's proof in the report job, so that a queued
+// job or a rerun never acts on a decision that has gone stale.
 
 export const REPO = 'ncksol/ai_tools';
 export const REPO_URL = `https://github.com/${REPO}`;
 const PR_NUMBER = /^[1-9][0-9]{0,8}$/;
-const MAX_TASKS = 10, MAX_OPEN_PR_PAGES = 10;
+const MAX_TASKS = 10, MAX_PR_PAGES = 50;
 
 // Each input is validated alone; an invalid one is null in the gate record and is never echoed.
 export function parseInputs(env) {
@@ -37,13 +39,18 @@ export function matrixFor(inputs, ok) {
     (_, i) => ({ key: `${task}_${i + 1}`, task, trial: i + 1 }))) };
 }
 
-// GitHub REST reads. Returns { status, body } for 200 and 404; anything else throws, so the gate reports gate_error.
+// GitHub REST reads of public data. Returns { status, body } for 200, and a null body for 404 and 422 (a commit
+// GitHub doesn't know); anything else throws, so the gate reports gate_error. The gate job's token has no permissions;
+// if the API refuses it (401, 403), it is dropped and the reads go on anonymously.
 export function createApi({ token, fetchImpl = fetch, base = 'https://api.github.com' } = {}) {
+  let auth = token || null;
+  const get = route => fetchImpl(`${base}${route}`, { headers: { Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28', ...(auth ? { Authorization: `Bearer ${auth}` } : {}) },
+  signal: AbortSignal.timeout(30000) });
   return async route => {
-    const response = await fetchImpl(`${base}${route}`, { headers: { Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      signal: AbortSignal.timeout(30000) });
-    if (response.status === 404) return { status: 404, body: null };
+    let response = await get(route);
+    if (auth && (response.status === 401 || response.status === 403)) { auth = null; response = await get(route); }
+    if (response.status === 404 || response.status === 422) return { status: response.status, body: null };
     if (response.status !== 200) throw new Error(`GitHub API ${route} returned ${response.status}`);
     return { status: 200, body: await response.json() };
   };
@@ -56,22 +63,22 @@ export function createGit({ url = REPO_URL, dir = fs.mkdtempSync(path.join(os.tm
   const git = (args, { check = true } = {}) => {
     const run = spawnSync('git', args, { env, encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024 });
     if (run.error) throw run.error;
-    if (check && run.status !== 0) throw new Error(`git ${args[0] === '-C' ? args[2] : args[0]} failed`);
+    if (check && run.status !== 0) throw new Error(`git ${args[0] === '--git-dir' ? args[2] : args[0]} failed`);
     return run;
   };
   let fetched = false;
   const fetchMain = () => {
     if (fetched) return;
     git(['init', '-q', '--bare', dir]);
-    git(['-C', dir, 'fetch', '-q', '--no-tags', '--no-write-fetch-head', url, '+refs/heads/main:refs/remotes/origin/main']);
+    git(['--git-dir', dir, 'fetch', '-q', '--no-tags', '--no-write-fetch-head', url, '+refs/heads/main:refs/remotes/origin/main']);
     fetched = true;
   };
   return {
     onMain(sha) {
       if (!PATTERNS.sha.test(sha)) return false;
       fetchMain();
-      if (git(['-C', dir, 'cat-file', '-e', `${sha}^{commit}`], { check: false }).status !== 0) return false;
-      const ancestor = git(['-C', dir, 'merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main'], { check: false });
+      if (git(['--git-dir', dir, 'cat-file', '-e', `${sha}^{commit}`], { check: false }).status !== 0) return false;
+      const ancestor = git(['--git-dir', dir, 'merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main'], { check: false });
       if (ancestor.status === 0) return true;
       if (ancestor.status === 1) return false;
       throw new Error('git merge-base failed');
@@ -89,18 +96,32 @@ export function createGit({ url = REPO_URL, dir = fs.mkdtempSync(path.join(os.tm
 
 const sameRepoHead = pull => pull?.head?.repo?.full_name === REPO;
 
-// The open same-repository PR whose head is `sha`, confirmed by the branch's current head, or null.
+// The open same-repository PR whose head is `sha`, confirmed by the branch's current head, or null. It reads the PRs
+// associated with the commit itself; for a commit off main that is its open and merged PRs, so no cap on the number of
+// open PRs in the repository applies.
 async function openPrWithHead(api, git, sha) {
-  for (let page = 1; page <= MAX_OPEN_PR_PAGES; page++) {
-    const { status, body } = await api(`/repos/${REPO}/pulls?state=open&per_page=100&page=${page}`);
-    if (status !== 200 || !Array.isArray(body)) throw new Error('Unexpected open PR list');
+  for (let page = 1; page <= MAX_PR_PAGES; page++) {
+    const { status, body } = await api(`/repos/${REPO}/commits/${sha}/pulls?per_page=100&page=${page}`);
+    if (status === 404 || status === 422) return null;
+    if (status !== 200 || !Array.isArray(body)) throw new Error('Unexpected PR list');
     for (const pull of body) {
-      if (pull?.head?.sha === sha && sameRepoHead(pull) && Number.isInteger(pull.number) &&
+      if (pull?.state === 'open' && pull?.head?.sha === sha && sameRepoHead(pull) && Number.isInteger(pull.number) &&
           git.headOf(pull.head.ref) === sha) return pull.number;
     }
     if (body.length < 100) return null;
   }
-  throw new Error('Too many open PRs to search');
+  throw new Error('Too many PRs to search');
+}
+
+// The pin's proof: the workflow runs from ncksol/ai_tools at a commit on main or at the confirmed head of an open PR
+// of the repository. Returns { sha, onMain, pr }, with sha null when the pin isn't proven.
+async function provePin({ env, api, git }) {
+  const sha = env.EVAL_PIN_SHA ?? '';
+  const pin = { sha: PATTERNS.sha.test(sha) ? sha : null, onMain: null, pr: null };
+  if (env.EVAL_WORKFLOW_REPOSITORY !== REPO || pin.sha === null) return { pin, proven: false };
+  pin.onMain = git.onMain(pin.sha);
+  if (!pin.onMain) pin.pr = await openPrWithHead(api, git, pin.sha);
+  return { pin, proven: pin.onMain || pin.pr !== null };
 }
 
 export const pinProven = gate => gate.pin.onMain === true || Number.isInteger(gate.pin.pr);
@@ -137,12 +158,9 @@ export async function decide({ env, api, git, trackingIssue = null }) {
     gate.keys = matrixFor(inputs, gate.ok).include.map(entry => entry.key);
     return { gate, matrix: matrixFor(inputs, gate.ok) };
   };
-  if (env.EVAL_WORKFLOW_REPOSITORY !== REPO || gate.pin.sha === null) return finish('pin_not_allowed');
-  gate.pin.onMain = git.onMain(gate.pin.sha);
-  if (!gate.pin.onMain) {
-    gate.pin.pr = await openPrWithHead(api, git, gate.pin.sha);
-    if (gate.pin.pr === null) return finish('pin_not_allowed');
-  }
+  const { pin, proven } = await provePin({ env, api, git });
+  gate.pin = pin;
+  if (!proven) return finish('pin_not_allowed');
 
   // The comment goes to the PR named in `pr` whenever it exists in ncksol/ai_tools, even when the run is refused.
   const pull = prValid && inputs.pr !== null ? (await api(`/repos/${REPO}/pulls/${inputs.pr}`)).body : null;
@@ -165,4 +183,23 @@ export async function decide({ env, api, git, trackingIssue = null }) {
     return finish('baseline_not_allowed');
   }
   return finish('accepted');
+}
+
+// Repeats the decision for one protected job. A run job goes on only if the same inputs are still accepted and its
+// matrix key is still one of the decision's keys. The report job (`pinOnly`) needs only the pin's proof: it never runs
+// `sha`, and its comment names the commit it measured, so a PR that moved on since doesn't void the results.
+export async function recheck({ env, api, git, key = null, pinOnly = false }) {
+  if (pinOnly) {
+    const { proven } = await provePin({ env, api, git });
+    return { ok: proven, code: proven ? 'accepted' : 'pin_not_allowed' };
+  }
+  const { gate } = await decide({ env, api, git });
+  return { ok: gate.ok && gate.keys.includes(key), code: gate.code };
+}
+
+// The gate job's outputs, as GITHUB_OUTPUT lines. `tasks` is the canonical task list (comma-joined, trimmed) that the
+// run job uses; it is empty unless the run is accepted.
+export function gateOutputs({ gate, matrix }) {
+  return [`ok=${gate.ok}`, `code=${gate.code}`, `reject=${postsRejection(gate)}`,
+    `tasks=${gate.ok ? gate.inputs.tasks.join(',') : ''}`, `matrix=${JSON.stringify(matrix)}`, `gate=${JSON.stringify(gate)}`];
 }
