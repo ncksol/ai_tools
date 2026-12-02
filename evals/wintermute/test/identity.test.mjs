@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { trialIdentity, workingTree, rescoreIdentity, recordedFacts, launchDescriptor, LEGACY_LAUNCH, IDENTITY_VERSION } from '../lib/identity.mjs';
@@ -14,12 +15,12 @@ const copy = () => {
   for (const f of ['app-pin.json', 'harness', 'eval-container', 'scripts', 'lib', 'tasks']) fs.cpSync(path.join(ROOT, f), path.join(dir, f), { recursive: true });
   return dir;
 };
-const E33 = 'e33bb8a7829a36fb35710ae5a77e671876a0a457', A8F = 'a8fd810120a4d2e75afaab8368ed300d1bb37f8e';
-const inClone = commit => { try { execFileSync('git', ['-C', ROOT, 'cat-file', '-e', `${commit}^{commit}`], { stdio: 'ignore' }); return true; } catch { return false; } };
-// Baseline 44322426474 roman-duration trial 1, as run-host recorded it (identity version 1).
-const recordedV1 = commit => ({ app: 'e76e6371040aaa32b8d2b8ee1767f44f63bd19533e69195db426fc055072e5f8', harness: '28f33547ad103be2e3b4138d15a0aea2cdbbbdaaad2237a937e73f25b51c7bbb',
-  container: 'sha256:f290e700082827f217a67d63068b63e79682ee5be03abe0e002bd9430724b526', runner: 'arm64/4/16722051072', caps: '15/2700',
-  task: '51a387f7b82ba6af6b3444039828a44efd788229c61931343c8d2c4f936bebb2', driver: commit, retryPolicy: 'infra-once-shared-caps-v1' });
+// Fabricated eval commits and a fabricated result recorded under identity version 1 (eval commit in `driver`, image index
+// digest in `container`).
+const label = text => createHash('sha256').update(`wintermute-eval identity fixture ${text}`).digest('hex');
+const EVAL_A = label('eval commit A').slice(0, 40), EVAL_B = label('eval commit B').slice(0, 40);
+const recordedV1 = commit => ({ app: label('app'), harness: label('harness'), container: `sha256:${label('image index')}`,
+  runner: 'arm64/4/17179869184', caps: '15/2700', task: label('task'), driver: commit, retryPolicy: 'infra-once-shared-caps-v1' });
 
 test('J3, R4 and R15: a trial identity changes with what the container receives and runs, not with grading or unused files', () => {
   const dir = copy();
@@ -99,39 +100,19 @@ test('changing only the wrapper source changes the v3 launch identity', () => {
   assert.deepEqual(first, { ...baseline, launch: first.launch });
 });
 
-test('J4: results recorded at either baseline commit re-score to the current identity, with the image config from its build receipt', t => {
-  const commits = [E33, A8F].filter(inClone);
-  if (!commits.length) return t.skip('baseline commits are not in this checkout');
-  for (const commit of commits) {
-    const now = trialIdentity(workingTree(ROOT), 'roman-duration');
-    const { identity, note } = rescoreIdentity(recordedV1(commit), ROOT, 'roman-duration', { caps: { budgetUsd: 15, timeoutSeconds: 2700 } });
-    assert.equal(note, null);
-    for (const k of ['app', 'inputs', 'driver', 'launch', 'task', 'caps', 'identityVersion']) assert.equal(identity[k], now[k], `${commit.slice(0, 7)} ${k}`);
-    assert.equal(identity.container, 'sha256:acf83faba48b0a892b7fae4686989cf3014679a03d630c25b015e12f1184855f');
-    assert.deepEqual([identity.evalCommit, identity.image, identity.harness], [commit, recordedV1(commit).container, undefined]);
-  }
-  const { identity, note } = rescoreIdentity({ ...recordedV1(commits[0]), container: 'sha256:' + '9'.repeat(64) }, ROOT, 'smoke');
-  assert.equal(identity.container, `unknown:sha256:${'9'.repeat(64)}`);
-  assert.match(note, /no build receipt/);
-});
-
-test('rescoring refuses a launch it does not recognise and a commit the clone lacks, keeping the recorded identity', t => {
-  if (!inClone(E33)) return t.skip('baseline commit is not in this checkout');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-legacy-'));
+test('rescoring refuses a launch it does not recognise, keeping the recorded identity', () => {
+  // The kit keeps only the digest of the launch that version 1 and 2 results ran, so a commit of today's kit, whose
+  // launch lives in lib/launch.mjs, is not a recognised one.
+  const dir = copy();
   try {
-    execFileSync('sh', ['-c', `git -C "${ROOT}" archive ${E33} | tar -x -C "${dir}"`]);
     const git = (...args) => execFileSync('git', ['-C', dir, ...args], { stdio: 'pipe', encoding: 'utf8',
       env: { ...process.env, GIT_AUTHOR_NAME: 'x', GIT_AUTHOR_EMAIL: 'x@example.invalid', GIT_COMMITTER_NAME: 'x', GIT_COMMITTER_EMAIL: 'x@example.invalid' } }).trim();
     git('init', '--quiet');
-    const host = path.join(dir, 'scripts/run-host.mjs');
-    fs.writeFileSync(host, fs.readFileSync(host, 'utf8').replace("'--cpus', '4'", "'--cpus', '2'"));
-    git('add', '.'); git('commit', '--quiet', '-m', 'other launch');
-    const changed = git('rev-parse', 'HEAD');
-    let result = rescoreIdentity(recordedV1(changed), dir, 'roman-duration');
-    assert.deepEqual(result.identity, recordedV1(changed));
+    git('add', '.'); git('commit', '--quiet', '-m', 'current launch');
+    const head = git('rev-parse', 'HEAD');
+    const result = rescoreIdentity(recordedV1(head), dir, 'roman-duration');
+    assert.deepEqual(result.identity, recordedV1(head));
     assert.match(result.note, /not a recognised one/);
-    result = rescoreIdentity(recordedV1('f'.repeat(40)), dir, 'roman-duration');
-    assert.match(result.note, /not in this clone/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -152,10 +133,10 @@ const v3 = { identityVersion: 3, app: 'a', inputs: 'i', container: 'sha256:c', r
 const tasks = ['a', 'b', 'c', 'd', 'e', 'f'];
 
 test('compare pairs re-scored results across eval commits and refuses an unconverted row; the retry policy matters only to a retry', () => {
-  const baseline = tasks.map(t => row(t, 1, { ...v3, evalCommit: 'e33bb8a', image: 'sha256:1', retryPolicy: 'infra-once-shared-caps-v1' }));
-  const candidate = tasks.map(t => row(t, 1, { ...v3, evalCommit: 'a8fd810', image: 'sha256:2', retryPolicy: 'infra-once-shared-caps-v2' }));
+  const baseline = tasks.map(t => row(t, 1, { ...v3, evalCommit: EVAL_A.slice(0, 7), image: 'sha256:1', retryPolicy: 'infra-once-shared-caps-v1' }));
+  const candidate = tasks.map(t => row(t, 1, { ...v3, evalCommit: EVAL_B.slice(0, 7), image: 'sha256:2', retryPolicy: 'infra-once-shared-caps-v2' }));
   assert.doesNotThrow(() => compare(baseline, candidate));
-  const legacy = candidate.map((r, i) => i ? r : { ...r, identity: recordedV1(A8F) });
+  const legacy = candidate.map((r, i) => i ? r : { ...r, identity: recordedV1(EVAL_B) });
   assert.throws(() => compare(baseline, legacy), /identity mismatch/i);
   const retriedRow = candidate.map((r, i) => i ? r : { ...r, attempt: { number: 2, final: true } });
   assert.throws(() => compare(baseline, retriedRow), /identity mismatch/i, 'a retry under another retry policy');
@@ -177,20 +158,7 @@ test('J6: a regrade keeps run-host\'s attempt facts, so compare still pairs the 
 
 test('J7: two unconverted rows pair only when their whole recorded identity matches', () => {
   const v2 = { identityVersion: 2, app: 'a', container: 'sha256:recipe', harness: 'h', runner: 'r', caps: '15/2700', task: 't', driver: 'd', launch: 'l' };
-  const baseline = tasks.map(t => row(t, 1, { ...v2, evalCommit: 'e33bb8a', image: 'sha256:1' }));
-  assert.doesNotThrow(() => compare(baseline, tasks.map(t => row(t, 1, { ...v2, evalCommit: 'a8fd810', image: 'sha256:2' }))));
+  const baseline = tasks.map(t => row(t, 1, { ...v2, evalCommit: EVAL_A.slice(0, 7), image: 'sha256:1' }));
+  assert.doesNotThrow(() => compare(baseline, tasks.map(t => row(t, 1, { ...v2, evalCommit: EVAL_B.slice(0, 7), image: 'sha256:2' }))));
   assert.throws(() => compare(baseline, tasks.map(t => row(t, 1, { ...v2, harness: 'other instructions' }))), /identity mismatch/i);
-});
-
-test('G4: a legacy retry re-scores with the caps its identity recorded, or not at all', t => {
-  if (!inClone(E33)) return t.skip('baseline commit is not in this checkout');
-  const now = trialIdentity(workingTree(ROOT), 'roman-duration');
-  let { identity, note } = rescoreIdentity(recordedV1(E33), ROOT, 'roman-duration');
-  assert.deepEqual([identity.caps, note], [now.caps, null], 'no driver caps: the identity\'s 15/2700');
-  ({ identity, note } = rescoreIdentity({ ...recordedV1(E33), caps: '20/3600' }, ROOT, 'roman-duration'));
-  assert.equal(identity.caps, '15/2700', 'recorded task caps, capped as the driver caps them');
-  const { caps, ...uncapped } = recordedV1(E33);
-  ({ identity, note } = rescoreIdentity(uncapped, ROOT, 'roman-duration'));
-  assert.deepEqual(identity, uncapped);
-  assert.match(note, /no recorded caps/);
 });

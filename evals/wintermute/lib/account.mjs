@@ -9,7 +9,7 @@ const AUTH_REQUIRED = /GitHub authentication required/i;
 
 // App 1.4.2 accepts a stored account only if settings_json.clientId equals its own OAuth client
 // ID; otherwise its WebSocket connect handler emits github_auth_issue invalid_token without
-// calling GitHub. Evidence: run 44262060639 report, "Credential analysis".
+// calling GitHub, as an earlier trial's WebSocket frames showed.
 export function accountClientId(pin) {
   const policy = pin?.accountPolicy;
   if (!policy || policy.appVersion !== pin.version || !/^[A-Za-z0-9]{20}$/.test(policy.clientId ?? '')) {

@@ -45,12 +45,10 @@ node scripts/oracle.mjs fixture
 `npm test` runs the unit tests. `scripts/oracle.mjs fixture` checks that the
 fixture's tests reject its seed and accept its reference solution. With no task
 id, the script checks `smoke` and `roman-duration`, which need their hidden files.
-Three identity tests skip here: they need eval commits that are not in this
-repository's history.
 
 The `eval-validate` workflow (`.github/workflows/eval-validate.yml`) runs the
-same two commands on every pull request that touches the kit or its workflow,
-forks included. It has a read-only token and no secrets, and runs no scored task.
+same two commands on every pull request, forks included. It has a read-only
+token and no secrets, and runs no scored task.
 
 ## Pinned eval image
 
@@ -96,7 +94,9 @@ The driver accepts only a fine-grained PAT (`COPILOT_EVAL_PAT`), never a broad
 OAuth token. Format checking cannot prove its permission set. Create it with
 **Public repositories** only, no repository permissions, only the **Copilot
 Requests** account permission and a short expiration. Secret values go from the
-user straight into GitHub; agents never hold or see them.
+user straight into GitHub; migration and development agents never hold or see
+them. Agents inside a trial can read the PAT (see the accepted risk under
+Isolation, caps and retained results).
 
 The driver seeds the PAT straight into the App database. App 1.4.2 accepts a
 stored account only when its `settings_json.clientId` is the App's own OAuth
@@ -253,11 +253,12 @@ eval containers before a trial. `run-host` removes the trial's exact temporary
 directory after its container stops (`lib/cleanup.mjs`), through a network-free
 privileged cleanup helper if output ownership prevents host deletion.
 
-**Accepted risk:** the App and agents share root with the driver. They can read
-the narrow model PAT in the App database, reach outbound model HTTPS and alter
-their own logs/reflog/evidence. This is not a malicious-agent tamper-proof
-benchmark. Use a short-lived Copilot-Requests-only PAT with no repository
-permission, fixed trusted task/plugin inputs and fail-closed export scans.
+**Accepted risk:** inside a trial, the App and agents share root with the
+driver. They can read the narrow model PAT in the App database, reach outbound
+model HTTPS and alter their own logs/reflog/evidence. This is not a
+malicious-agent tamper-proof benchmark. Use a short-lived Copilot-Requests-only
+PAT with no repository permission, fixed trusted task/plugin inputs and
+fail-closed export scans.
 Host paths, hidden tests and retained baselines are not mounted into trials.
 
 ## Result storage and retention
@@ -418,12 +419,13 @@ outside an affected O12_pre gate. Archives that predate the snapshot keep the
 rows that their exact commit and plugin hash fix. A re-pin touches no row; a
 changed row needs the table and the matching check updated.
 
-From 1.6.0, the fact-check row allows Sol at `high`, Astra at `xhigh` for
-a source-backed check of a load-bearing document, or Argon at `high` for a
-closed-book check. The grader checks the model and effort, not whether the
-work was source-backed or closed-book (rule P). Earlier releases still
-allow Sol at `high` or `xhigh` for fact-checks; their Astra and Argon
-model/effort pairs stay the same.
+From 1.6.0 up to, but not including, 1.10.0, the fact-check row allows Sol at
+`high`, Astra at `xhigh` for a source-backed check of a load-bearing document,
+or Argon at `high` for a closed-book check. From 1.10.0 the closed-book option
+is Carbon at `medium` instead; Sol and Astra stay the same. The grader checks
+the model and effort, not whether the work was source-backed or closed-book
+(rule P). Releases before 1.6.0 still allow Sol at `high` or `xhigh` for
+fact-checks; their Astra and Argon model/effort pairs stay the same.
 
 From 1.10.0 (`pinned-1.10+`), Fable runs only in the `Second security review`
 and `Same-work judge` rows, and only at `high`; Fable in any other row, or at

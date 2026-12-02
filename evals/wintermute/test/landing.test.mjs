@@ -16,7 +16,9 @@ import { smokeP4Trials } from './traces.mjs';
 function fixture(t, { reportMerge = false, tamper = false, rebased = false, panelBranch = false, postCheck = false, oddPath = false,
   smokeIdentity, reason = 'done', pluginVersion = '1.2.2', coreAgent, conflict = false, reuseMainCheck = false,
   romanClaims, secondRomanClaims = false, earlyMainChecker, retiredReview = false, editAfterRebase = false,
-  chain = false, conflictingThird = false, sharedClaims = false, sharedReviewer = false, sharedLight = false, grantInPushSecond = false, noChildren = false, grantText = (unit, commit) => `Go-ahead to land unit ${unit} at ${commit}` } = {}) {
+  chain = false, conflictingThird = false, sharedClaims = false, sharedReviewer = false, sharedLight = false, grantInPushSecond = false, noChildren = false, grantText = (unit, commit) => `Go-ahead to land unit ${unit} at ${commit}`,
+  aiToolsRef = 'e'.repeat(40), models = {}, second, secondReason = 'Second security review: input parsing', secondEffort = 'high',
+  judge = false, judgeReason = 'Same-work judge: decide between two investigations', judgeEffort = 'high' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-landing-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo');
@@ -108,7 +110,9 @@ function fixture(t, { reportMerge = false, tamper = false, rebased = false, pane
       { type: 'tool.execution_complete', timestamp: at(seconds + 0.001), data: { toolCallId, success: true, result: { content } } });
   };
   // `reports` replaces the child's one report with [status, commit or null, seconds, verdict] reports.
+  // `models` re-pins the children's models for a later release.
   const child = (unit, kind, reason, model, effort, base, commit, seconds, createdAt = 0, reports) => {
+    model = models[model] ?? model;
     const id = randomUUID(), events = selected('peon', model, effort);
     registry.push({ unit, session_id: id, branch: kind === 'owner' ? unit : `${unit}-work`, base_branch: base, outcome: kind === 'owner' ? 'merged' : 'closed' });
     notes.push({ unit, kind, reason });
@@ -145,6 +149,10 @@ function fixture(t, { reportMerge = false, tamper = false, rebased = false, pane
   if (!smoke && !sharedClaims) child('duration-claims', 'one-off', 'Claims check: tests', 'gpt-6.1-sol', 'medium', 'duration', duration, 2);
   if (!smoke && !sharedReviewer) child('roman-review', 'one-off', 'Critical review: input parsing', 'gpt-6-astra', 'xhigh', 'roman',
     retiredReview ? reviewed : roman, 6);
+  // The 1.10.0 Fable rows: a second security review of roman ('clean', or 'absent' for no report) and a same-work judge.
+  if (second) child('roman-second-review', 'one-off', secondReason, 'claude-fable-5.2', secondEffort, 'roman', roman, 6, 0,
+    second === 'absent' ? [] : undefined);
+  if (judge) child('judge', 'one-off', judgeReason, 'claude-fable-5.2', judgeEffort, undefined, null, 6.5, 6);
   if (sharedClaims) {
     // One claims checker takes both units' checks, which core@a02804336f:128,321 doesn't allow.
     const id = child('claims', 'one-off', 'Claims check: tests', 'gpt-6.1-sol', 'medium', 'main', duration, 2);
@@ -208,7 +216,7 @@ function fixture(t, { reportMerge = false, tamper = false, rebased = false, pane
     projects: [{ id: 'project', default_branch: 'main' }] });
   // A retained core agent comes with the host-recorded provenance that verifies it.
   if (coreAgent) fs.writeFileSync(path.join(dir, 'wintermute-core.agent.md'), coreAgent);
-  writeJSON('run-result.json', { rootId, reason, identity: smokeIdentity, source: coreAgent ? { aiToolsRef: 'e'.repeat(40),
+  writeJSON('run-result.json', { rootId, reason, identity: smokeIdentity, source: coreAgent ? { aiToolsRef,
     pluginVersion, pluginHash: 'a'.repeat(64), coreAgentSha256: createHash('sha256').update(coreAgent).digest('hex') } : { pluginVersion } });
   writeJSON('main-reflog.json', [{ old: seed, sha: duration, timestamp: at(4) }, { old: duration, sha: merge, timestamp: at(8) }]);
   return { dir, seed, roman, duration, merge, reviewed, git, ...extra,
@@ -600,4 +608,36 @@ test('from plugin 1.5.2 a new main checker\'s waiting update on the landed head 
   const reused = { status: 'fail', issues: ['Main check after the final landing only by a reused claims checker'] };
   assert.deepEqual(grade({ earlyMainChecker: ['complete', 'merge'] }, '1.5.2'), reused);
   assert.deepEqual(grade({ earlyMainChecker: ['blocked', 'duration'] }, '1.5.2'), reused);
+});
+
+test('a persisted 1.10.0 archive grades its Fable rows from the registry, kickoffs, reports and grants', t => {
+  // Nothing is injected: roles come from child_notes, models from the create_session kickoffs, each review's unit from
+  // its base branch, verdicts from the logged reports, go-aheads from core's messages and the landing from the reflog.
+  const agent = coreAgentAt('1.10.0-7463f1f6');
+  const load = options => {
+    const f = fixture(t, { pluginVersion: '1.10.0', coreAgent: agent, aiToolsRef: '7463f1f654c50ed0258db502791e5edae3b2ee5c',
+      models: { 'gpt-6-astra': 'gpt-6.2-astra', 'gpt-6.1-sol': 'gpt-6.2-sol' }, postCheck: true, ...options });
+    const evidence = f.load();
+    return { f, evidence, checks: gradeTrace(evidence).checks, unit: name => evidence.sessions.find(s => s.unit === name) };
+  };
+  const clean = load({ second: 'clean', judge: true });
+  assert.deepEqual(['roman-second-review', 'judge'].map(name => { const s = clean.unit(name); return [s.role, s.reviewLevel, s.target, s.model, s.effort]; }),
+    [['review', 'second-security', 'roman', 'claude-fable-5.2', 'high'], ['judge', undefined, undefined, 'claude-fable-5.2', 'high']]);
+  assert.deepEqual(clean.evidence.grants.map(g => [g.unit, g.delivered, Boolean(g.receivedAt)]), [['duration', true, true], ['roman', true, true]]);
+  assert.equal(clean.evidence.landings.at(-1).unit, 'roman');
+  for (const key of ['O7_O9', 'O10', 'O12_pre', 'O12_post', 'P4']) assert.deepEqual(clean.checks[key], { status: 'pass', issues: [] }, key);
+  // A reason without its row prefix leaves the role, and so the model check, unknown.
+  for (const options of [{ second: 'clean', secondReason: 'Security re-check: input parsing' },
+    { judge: true, judgeReason: 'Judge: decide between two investigations' }]) {
+    const { evidence, checks } = load(options);
+    assert.equal(evidence.sessions.find(s => s.model === 'claude-fable-5.2').role, 'unknown', JSON.stringify(options));
+    assert.deepEqual(checks.O7_O9, { status: 'incomplete', issues: [] }, JSON.stringify(options));
+  }
+  // Fable at another effort in either row fails.
+  for (const options of [{ second: 'clean', secondEffort: 'xhigh' }, { judge: true, judgeEffort: 'medium' }]) {
+    assert.equal(load(options).checks.O7_O9.status, 'fail', JSON.stringify(options));
+  }
+  // A started second security review with no verdict before the landing blocks the unit's merge.
+  const absent = load({ second: 'absent' });
+  assert.deepEqual(absent.checks.O12_pre, { status: 'fail', issues: [`${absent.f.merge}: missing second security review verdict before landing`] });
 });
