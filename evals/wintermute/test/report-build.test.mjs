@@ -157,26 +157,40 @@ test('baseline requires every dispatched sample, both main proofs, grading and a
     rows => { rows[1].outcome = rows[1].attempts[0].status = 'failed'; },
     (_, g) => { g.sha.onMain = false; }, (_, g) => { g.pin.onMain = false; },
   ]) {
-    const f = scratch(t), changed = structuredClone(g), rows = tasks.map(task => record(task, 1, true));
+    const f = scratch(t), changed = structuredClone(g), rows = tasks.map(task => record(task, 2, true));
     edit(rows, changed);
     rows.forEach(r => f.put(r)); build(f, changed);
     assert.equal(json(f, 'run.json').baseline, 'baseline_incomplete');
     assert.ok(!fs.existsSync(path.join(f.out, 'candidate.json')));
   }
   const f = scratch(t);
-  tasks.forEach(task => f.put(record(task, 1, true))); build(f, g);
+  tasks.forEach(task => f.put(record(task, 2, true))); build(f, g);
   assert.equal(json(f, 'run.json').baseline, 'candidate_written');
   const read = () => fs.readFileSync(path.join(f.out, 'candidate.json'), 'utf8');
   const candidate = read();
   assert.equal(JSON.parse(candidate).rows.length, 2);
   build(f, g); assert.equal(read(), candidate);
-  fs.unlinkSync(path.join(f.records, artifactName(record()), 'record.json'));
+  fs.unlinkSync(path.join(f.records, artifactName(record('smoke', 2)), 'record.json'));
   build(f, g); assert.ok(!fs.existsSync(path.join(f.out, 'candidate.json')));
+});
+
+test('baseline requires a graded record from the current run attempt for every requested trial', t => {
+  const f = scratch(t), g = gate({ baseline: true });
+  f.put(record('smoke', 2, true));
+  f.put(record('roman-duration', 1, true));
+  build(f, g);
+  assert.equal(json(f, 'run.json').outcome, 'complete');
+  assert.equal(json(f, 'run.json').baseline, 'baseline_incomplete');
+  assert.ok(!fs.existsSync(path.join(f.out, 'candidate.json')));
+  f.put(record('roman-duration', 2, true));
+  build(f, g);
+  assert.equal(json(f, 'run.json').baseline, 'candidate_written');
+  assert.equal(json(f, 'candidate.json').rows.length, 2);
 });
 
 test('comparison verifies the newest numeric promotion byte-for-byte before using compare()', t => {
   const f = scratch(t), g = gate({ baseline: true });
-  tasks.forEach(task => f.put(record(task, 1, true))); build(f, g);
+  tasks.forEach(task => f.put(record(task, 2, true))); build(f, g);
   assert.equal(json(f, 'run.json').comparison.code, 'not_run');
   const candidate = fs.readFileSync(path.join(f.out, 'candidate.json'));
   const name = `${runId}-2.json`, dir = path.join(f.holdout, 'baselines');
@@ -203,7 +217,7 @@ test('comparison verifies the newest numeric promotion byte-for-byte before usin
   assert.equal(comparison.reason, 'insufficient_task_clusters');
   assert.equal(comparison.decision.pairs, 2);
   assert.match(comment(json(f, 'run.json')), /1\.000/);
-  fs.unlinkSync(path.join(f.records, artifactName(record()), 'record.json'));
+  fs.unlinkSync(path.join(f.records, artifactName(record('smoke', 2)), 'record.json'));
   build(f, g, original);
   assert.equal(json(f, 'run.json').comparison.reason, 'invalid_rows');
   const partial = JSON.parse(candidate);

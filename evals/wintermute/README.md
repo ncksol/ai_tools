@@ -497,9 +497,10 @@ validated results. The job adds new paths only, using a fast-forward push. If a
 concurrent writer wins, it retries once; an existing path or a failed retry
 reports `results_push_failed` in the comment.
 
-For `baseline=true`, both commit IDs must be on `main`, and every requested
-trial must finish graded and credentialed. Otherwise the report says
-`baseline_incomplete`. A qualifying run also writes
+For `baseline=true`, both commit IDs must be on `main`. Every requested trial
+must finish graded and credentialed in the current run attempt; records from
+earlier attempts do not qualify. Otherwise the report says `baseline_incomplete`.
+To produce a baseline after a partial run, choose **Re-run all jobs**. A qualifying run writes
 `candidates/<run-id>-<run-attempt>.json`. To promote it, commit those **exact
 bytes** to `baselines/` on holdout `main`, keeping the same filename. A trials
 run selects the newest promoted run ID and attempt. It refuses to compare if

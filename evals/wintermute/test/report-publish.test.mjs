@@ -19,7 +19,7 @@ function local(t) {
   git('-C', f.holdout, 'commit', '-q', '--allow-empty', '-m', 'main');
   git('-C', f.holdout, 'push', '-q', 'origin', 'main');
   const g = gate({ selected: ['smoke'], baseline: true });
-  f.put(record('smoke', 1, true)); buildReport({ ...f, env: environment(g) });
+  f.put(record('smoke', 2, true)); buildReport({ ...f, env: environment(g) });
   return { ...f, git, remote };
 }
 const status = (f, name) => JSON.parse(fs.readFileSync(path.join(f.out, `${name}.json`)));

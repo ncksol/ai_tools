@@ -112,7 +112,7 @@ export function buildReport({ records, holdout, out, env, candidateBytes = readC
   const { winners, hiddenDigest, image, records: counts } = collect(records, ctx);
   const { inputs } = gate;
   const eligible = inputs.baseline && inputs.mode === 'trials' && inputs.pr === null && gate.sha.onMain &&
-    gate.pin.onMain && winners.every(w => gradedFinal(w.record?.attempts.at(-1)));
+    gate.pin.onMain && winners.every(w => w.record?.runAttempt === runAttempt && gradedFinal(w.record.attempts.at(-1)));
   const run = { schema: SCHEMAS.run, runId, runAttempt, outcome: runOutcome(winners, inputs.mode),
     gate: { code: gate.code, inputs, sha: gate.sha, pin: gate.pin }, pinSha, holdoutSha, hiddenDigest, image,
     baseline: eligible ? 'candidate_written' : inputs.baseline ? 'baseline_incomplete' : 'not_requested',
