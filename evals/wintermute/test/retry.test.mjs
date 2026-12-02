@@ -234,7 +234,11 @@ fs.writeFileSync(path.join(out, 'run-result.json'), JSON.stringify({ reason: vio
     check({ host, read, root, plugin: path.join(src, 'ghcp/plugins/wintermute'), tmp, oracle });
   } finally {
     if (ownOracle) fs.rmSync(oracle, { force: true });
-    if (ownDir) fs.rmSync(path.dirname(oracle), { recursive: true, force: true });
+    // Other test files run in parallel and may have their own oracle results in the folder: remove it only if empty.
+    if (ownDir) {
+      try { fs.rmdirSync(path.dirname(oracle)); }
+      catch (error) { if (!['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(error.code)) throw error; }
+    }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }

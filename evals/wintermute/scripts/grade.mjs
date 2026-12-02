@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync } from 'node:child_process';
-import { agentTools, loadEvidence, gradeEvidence, gradeInterruptedTrial, scanOriginObjects } from '../lib/evidence.mjs';
+import { agentTools, loadEvidence, gradeEvidence, gradeInterruptedTrial, cloneOriginBundle } from '../lib/evidence.mjs';
 import { ROOT, taskConfig, verifyOrigin } from '../lib/tasks.mjs';
 import { rescoreIdentity, recordedFacts } from '../lib/identity.mjs';
 import { scanArtifacts } from '../lib/security.mjs';
@@ -18,16 +17,21 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-grade-'));
 try {
   let hidden = null;
   const staging = path.join(tmp, 'evidence');
-  const gitDir = path.join(staging, 'origin-check.git');
   fs.cpSync(dir, staging, { recursive: true });
-  if (fs.existsSync(bundle)) {
-    execFileSync('git', ['clone', '--bare', bundle, gitDir], { stdio: 'pipe' });
-    scanOriginObjects(gitDir);
-    if (!driverFailure) {
-      // The hidden tests run in the pinned image, by its id, unless an image is named explicitly.
-      const image = explicitImage ?? verifyPinnedImage(readImagePin(ROOT)).id;
-      hidden = verifyOrigin(gitDir, task, { image });
-    }
+  // A Git directory in the archive is trial output: graph evidence comes only from a clone of the verified bundle.
+  if (fs.existsSync(path.join(staging, 'origin-check.git'))) {
+    fs.rmSync(path.join(staging, 'origin-check.git'), { recursive: true, force: true });
+    console.warn('Ignoring origin-check.git in the archive; graph evidence uses only the primary Git bundle.');
+  }
+  let gitDir = null;
+  if (fs.lstatSync(bundle, { throwIfNoEntry: false })) {
+    try { gitDir = cloneOriginBundle(bundle, path.join(tmp, 'origin.git')); }
+    catch { console.warn('Ignoring the primary Git bundle because it could not be verified.'); }
+  }
+  if (gitDir && !driverFailure) {
+    // The hidden tests run in the pinned image, by its id, unless an image is named explicitly.
+    const image = explicitImage ?? verifyPinnedImage(readImagePin(ROOT)).id;
+    hidden = verifyOrigin(gitDir, task, { image });
   }
   const retiredGitDir = restoreRetiredHeads(path.join(staging, RETIRED_PACK), gitDir, path.join(tmp, 'review-objects.git'));
   const score = evidence => {
@@ -43,7 +47,7 @@ try {
   let result;
   try {
     const evidence = !driverFailure || fs.existsSync(path.join(staging, 'run-result.json'))
-      ? loadEvidence(staging, task, agentTools(plugin), { retiredGitDir }) : null;
+      ? loadEvidence(staging, task, agentTools(plugin), { retiredGitDir, originGitDir: gitDir }) : null;
     result = score(evidence);
   } catch (error) {
     if (!driverFailure) throw error;

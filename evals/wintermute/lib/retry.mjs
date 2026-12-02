@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { usageCost, spendState } from './metrics.mjs';
+import { isSessionId, sessionStateDir } from './session-ids.mjs';
 
 // Design rule 6: an infrastructure stop is retried once, with the same policy in both arms, inside the caps the
 // first attempt already used. Missing usage is never free budget.
@@ -55,11 +56,13 @@ export function attemptSpend(dir) {
     const state = path.join(dir, 'session-state');
     // Session folders only: the runtime also keeps hidden housekeeping folders such as .session-operation-locks there.
     const ids = new Set([...rows.map(r => r.id), ...(fs.existsSync(state) ? fs.readdirSync(state).filter(f => !f.startsWith('.')) : [])]);
-    for (const id of namedSessions(dir)) if (!ids.has(id)) return unknown(`session ${short(id)} was created but has no usage record`);
+    const named = namedSessions(dir);
+    if (![...ids, ...named].every(isSessionId)) return unknown('a session id is not a plain folder name');
+    for (const id of named) if (!ids.has(id)) return unknown(`session ${short(id)} was created but has no usage record`);
     let nano = 0;
     for (const id of ids) {
       const row = rows.find(r => r.id === id);
-      const log = path.join(state, id, 'events.jsonl');
+      const log = path.join(sessionStateDir(dir, id), 'events.jsonl');
       const events = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(JSON.parse) : [];
       const spent = sessionSpend(id, events, row ? Number(row.total_nano_aiu ?? 0) : null);
       if (spent.reason) return unknown(spent.reason);

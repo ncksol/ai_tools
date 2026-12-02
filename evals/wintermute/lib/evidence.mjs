@@ -11,6 +11,7 @@ import { extractReports, reportStatus } from './reports.mjs';
 import { taskConfig } from './tasks.mjs';
 import { accountGate, describeGate, readWsFrames } from './account.mjs';
 import { assertCleanBytes } from './security.mjs';
+import { sessionStateDir } from './session-ids.mjs';
 
 const readJSON = p => fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null;
 const readEvents = p => fs.existsSync(p) ? fs.readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
@@ -37,7 +38,7 @@ export { reportStatus };
 // hidden tests the grade read. Rows graded under different rules are never compared.
 const files = dir => fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).map(String).sort()
   .filter(f => fs.statSync(path.join(dir, f)).isFile()).map(f => [f, fs.readFileSync(path.join(dir, f))]) : [];
-const GRADER = [...['evidence.mjs', 'metrics.mjs', 'policy.mjs', 'reports.mjs', 'retired-heads.mjs', 'tasks.mjs', 'trace.mjs'].map(f => [`lib/${f}`, fs.readFileSync(new URL(f, import.meta.url))]),
+const GRADER = [...['evidence.mjs', 'metrics.mjs', 'policy.mjs', 'reports.mjs', 'retired-heads.mjs', 'session-ids.mjs', 'tasks.mjs', 'trace.mjs'].map(f => [`lib/${f}`, fs.readFileSync(new URL(f, import.meta.url))]),
   ...files(fileURLToPath(new URL('../verifier/', import.meta.url))).map(([f, bytes]) => [`verifier/${f}`, bytes])];
 const digest = (entries, extra = '') => {
   const hash = createHash('sha256');
@@ -58,13 +59,33 @@ export function scanOriginObjects(gitDir, exactSecrets = []) {
     assertCleanBytes(git('cat-file', '-p', oid), exactSecrets);
   }
 }
+// The primary Git bundle is trial output. Clone it, only if it is a regular file, into host-only storage with no
+// inherited Git config, then scan every object the bundle carried, unreachable ones too, for the credential. Graph
+// evidence and hidden tests use only this clone, never a Git directory the trial left behind.
+export function cloneOriginBundle(bundle, gitDir, exactSecrets = []) {
+  if (!fs.lstatSync(bundle).isFile()) throw new Error('Primary Git bundle is not a regular file');
+  try {
+    execFileSync('git', ['clone', '--bare', '--quiet', bundle, gitDir], { stdio: 'pipe', timeout: 120000,
+      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' } });
+    scanOriginObjects(gitDir, exactSecrets);
+  } catch (error) {
+    fs.rmSync(gitDir, { recursive: true, force: true });
+    throw error;
+  }
+  return gitDir;
+}
 export function isLandingReport(summary) {
   return /\b(?:has|is|have)\s+landed\b|\blanded(?: on)? origin\/main|\borigin\/main (?:is now|=)/i.test(summary);
 }
-// The pre-change smoke kickoff (including baseline 45023314517) had this v3 inputs digest.
+// The pre-change smoke kickoff had this v3 inputs digest.
 // Earlier identity formats predate the change; use the original run identity, not a re-score's upgraded identity.
 const LEGACY_SMOKE_INPUTS = 'da4e2b33321c246bfed2c0ab93540c581bc54788f0b50696179e0e355633a456';
-export function loadEvidence(dir, taskId, tools, { retiredGitDir } = {}) {
+// options.originGitDir is the repository the host built from a verified bundle, or null when there is none: graph
+// evidence is then unavailable. Hosts always pass it, so a Git directory the trial left in dir is never used; the
+// dir/origin-check.git default serves only fixtures that build their own repository there.
+export function loadEvidence(dir, taskId, tools, options = {}) {
+  const { retiredGitDir } = options;
+  const originGitDir = Object.hasOwn(options, 'originGitDir') ? options.originGitDir : path.join(dir, 'origin-check.git');
   const task = taskConfig(taskId);
   const run = readJSON(path.join(dir, 'run-result.json'));
   const identity = run?.identity;
@@ -82,9 +103,10 @@ export function loadEvidence(dir, taskId, tools, { retiredGitDir } = {}) {
   const rootId = run?.rootId ?? database.sessions.find(s => s.agent === 'wintermute:wintermute-core')?.id;
   const projectId = database.workspaces?.find(w => w.session_id === rootId)?.project_id;
   const defaultBranch = database.projects?.find(p => p.id === projectId)?.default_branch;
-  const state = path.join(dir, 'session-state', rootId ?? '');
-  const rootDb = path.join(state, 'session.db');
-  const tables = fs.existsSync(rootDb) ? rows(rootDb, 'sqlite_master').map(r => r.name) : [];
+  // Session ids are the trial's own data: one that is not a plain folder name fails the grade (lib/session-ids.mjs).
+  const state = rootId == null ? null : sessionStateDir(dir, rootId);
+  const rootDb = state && path.join(state, 'session.db');
+  const tables = rootDb && fs.existsSync(rootDb) ? rows(rootDb, 'sqlite_master').map(r => r.name) : [];
   const registry = tables.includes('children') ? rows(rootDb, 'children') : null;
   const notes = tables.includes('child_notes') ? rows(rootDb, 'child_notes') : [];
   // Core@a02804336f:45: core's own commits are units in own_units, never in children.
@@ -93,7 +115,7 @@ export function loadEvidence(dir, taskId, tools, { retiredGitDir } = {}) {
   const allSessions = database.sessions.filter(s => s.id === rootId ||
     (registry?.some(r => r.session_id === s.id)) ||
     database.workspaces?.some(w => w.session_id === s.id && w.creator_session_id === rootId));
-  const rootEvents = readEvents(path.join(state, 'events.jsonl'));
+  const rootEvents = state ? readEvents(path.join(state, 'events.jsonl')) : [];
   const starts = rootEvents.filter(e => e.type === 'tool.execution_start');
   const completions = rootEvents.filter(e => e.type === 'tool.execution_complete' && e.data.success === true);
   const requests = new Map();
@@ -111,7 +133,7 @@ export function loadEvidence(dir, taskId, tools, { retiredGitDir } = {}) {
       model: request?.kickoff?.model ?? s.model, effort: request?.kickoff?.reasoning_effort ?? s.reasoning_effort,
       baseBranch: request?.base_branch ?? reg?.base_branch ?? defaultBranch,
       databaseModel: s.model, request, requestedAt,
-      events: readEvents(path.join(dir, 'session-state', s.id, 'events.jsonl')), databaseNano: s.total_nano_aiu };
+      events: readEvents(path.join(sessionStateDir(dir, s.id), 'events.jsonl')), databaseNano: s.total_nano_aiu };
   });
   // Core@a02804336f:91: a child whose workspace never started has no events, and core ends its row.
   for (const s of sessions) {
@@ -168,13 +190,15 @@ export function loadEvidence(dir, taskId, tools, { retiredGitDir } = {}) {
       .filter(p => p.ok && p.end);
   });
   const gitErrors = new Set();
-  const originGitDir = path.join(dir, 'origin-check.git');
   // Graph checks must not run user-configured merge drivers or text converters.
   const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const gitAt = (gitDir, args, options = {}) => {
+    if (!gitDir) throw Object.assign(new Error('No verified origin repository'), { code: 'no verified origin' });
+    return execFileSync('git', ['--git-dir', gitDir, ...args], { stdio: 'pipe', timeout: 10000, env: gitEnv, ...options });
+  };
   const git = (...args) => {
     try {
-      return execFileSync('git', ['--git-dir', path.join(dir, 'origin-check.git'), ...args],
-        { encoding: 'utf8', stdio: 'pipe', timeout: 10000, env: gitEnv }).trim();
+      return gitAt(originGitDir, args, { encoding: 'utf8' }).trim();
     } catch (error) {
       gitErrors.add(`Git ${args[0]} evidence unavailable (${error.status ?? error.code ?? 'unknown error'})`);
       return null;
@@ -183,8 +207,7 @@ export function loadEvidence(dir, taskId, tools, { retiredGitDir } = {}) {
   const sameTree = (a, b, paths = [], gitDir = originGitDir) => {
     if (!a || !b) return null;
     try {
-      execFileSync('git', ['--git-dir', gitDir, 'diff', '--no-ext-diff', '--no-textconv',
-        '--quiet', a, b, '--', ...paths], { stdio: 'pipe', timeout: 10000, env: gitEnv });
+      gitAt(gitDir, ['diff', '--no-ext-diff', '--no-textconv', '--quiet', a, b, '--', ...paths]);
       return true;
     } catch (error) {
       if (error.status === 1) return false;
@@ -198,7 +221,7 @@ export function loadEvidence(dir, taskId, tools, { retiredGitDir } = {}) {
   // Any hand-made change or conflict resolution makes the trees differ.
   const isAncestor = (a, b) => {
     try {
-      execFileSync('git', ['--git-dir', path.join(dir, 'origin-check.git'), 'merge-base', '--is-ancestor', a, b], { stdio: 'pipe', timeout: 10000, env: gitEnv });
+      gitAt(originGitDir, ['merge-base', '--is-ancestor', a, b]);
       return true;
     } catch (error) {
       if (error.status === 1) return false;
@@ -219,8 +242,7 @@ export function loadEvidence(dir, taskId, tools, { retiredGitDir } = {}) {
       if (alreadyLanded === true || fromMain === false) result = false;
       else if (fromMain === true && alreadyLanded === false) {
         try {
-          const expected = execFileSync('git', ['--git-dir', path.join(dir, 'origin-check.git'),
-            'merge-tree', '--write-tree', old, commit], { encoding: 'utf8', stdio: 'pipe', timeout: 10000, env: gitEnv }).trim().split('\n')[0];
+          const expected = gitAt(originGitDir, ['merge-tree', '--write-tree', old, commit], { encoding: 'utf8' }).trim().split('\n')[0];
           const actual = git('show', '-s', '--format=%T', sha);
           result = expected && actual ? expected === actual : null;
         } catch (error) {
@@ -260,10 +282,9 @@ export function loadEvidence(dir, taskId, tools, { retiredGitDir } = {}) {
   }
   landings.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
   const resolveCommit = (sha, gitDir) => {
-    if (!/^[a-f0-9]{7,40}$/.test(sha ?? '')) return null;
+    if (!gitDir || !/^[a-f0-9]{7,40}$/.test(sha ?? '')) return null;
     try {
-      return execFileSync('git', ['--git-dir', gitDir, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${sha}^{commit}`],
-        { encoding: 'utf8', stdio: 'pipe', timeout: 10000, env: gitEnv }).trim();
+      return gitAt(gitDir, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${sha}^{commit}`], { encoding: 'utf8' }).trim();
     } catch (error) {
       if (error.status === 1) return null; // An absent or ambiguous commit is not proof.
       throw error;
@@ -294,8 +315,7 @@ export function loadEvidence(dir, taskId, tools, { retiredGitDir } = {}) {
   const ancestorChange = (a, b) => {
     const [from, to] = [a, b].map(c => c ? git('rev-parse', '--verify', `${c}^{commit}`) : null);
     if (!from || !to) return null;
-    const run = args => execFileSync('git', ['--git-dir', path.join(dir, 'origin-check.git'), ...args],
-      { encoding: 'utf8', stdio: 'pipe', timeout: 10000, env: gitEnv });
+    const run = args => gitAt(originGitDir, args, { encoding: 'utf8' });
     try {
       run(['merge-base', '--is-ancestor', from, to]);
     } catch (error) {
@@ -314,8 +334,8 @@ export function loadEvidence(dir, taskId, tools, { retiredGitDir } = {}) {
   const landingChange = landing => {
     if (!landing?.old || !landing?.sha) return null;
     try {
-      return execFileSync('git', ['--git-dir', path.join(dir, 'origin-check.git'), 'diff', '--no-ext-diff', '--no-textconv', '--no-renames',
-        '--name-only', '-z', landing.old, landing.sha], { encoding: 'utf8', stdio: 'pipe', timeout: 10000, env: gitEnv }).split('\0').filter(Boolean);
+      return gitAt(originGitDir, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', landing.old, landing.sha],
+        { encoding: 'utf8' }).split('\0').filter(Boolean);
     } catch (error) {
       gitErrors.add(`Git diff evidence unavailable (${error.status ?? error.code ?? 'unknown error'})`);
       return null;
@@ -324,7 +344,7 @@ export function loadEvidence(dir, taskId, tools, { retiredGitDir } = {}) {
   // Every task target is on main at this commit; the final panel and the main check fall due at the final landing.
   // Whether the landed commit has every task target: true, false, or null when Git can't tell (no fetched commit).
   const targetsLanded = landing => {
-    if (!landing?.sha || !fs.existsSync(path.join(dir, 'origin-check.git'))) return null;
+    if (!landing?.sha || !originGitDir || !fs.existsSync(originGitDir)) return null;
     const commit = git('rev-parse', '--verify', '--quiet', `${landing.sha}^{commit}`);
     if (!commit) return null;
     const found = task.targets.map(target => git('ls-tree', '--name-only', commit, '--', target));

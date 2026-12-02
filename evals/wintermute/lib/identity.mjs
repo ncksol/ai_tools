@@ -99,7 +99,7 @@ export function commitTree(root, commit) {
   };
 }
 
-// Results recorded before version 3 ran the launch below (scripts/run-host.mjs at e33bb8a, a8fd810 and 6340ae2): the
+// Results recorded before version 3 ran the launch below (scripts/run-host.mjs in three earlier harness commits): the
 // /input assembly and docker run block, from `const input = path.join(temp, 'input');` through its maxBuffer line,
 // had this sha256. Their launch is recognised only when the commit's block is byte-identical.
 const LEGACY_LAUNCH_BLOCK = 'ab202b27c8585e0e34cbbb77ee0d9fcdd646e4de5746da907fff4249bb6e6921';
