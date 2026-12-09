@@ -79,7 +79,7 @@ test('the dashboard audit holds active cards to 162 px and their marks to 32 px,
   assert.equal(AUDIT_DEFAULTS.heights['.b-zone .b-card'], 162);
   assert.equal(AUDIT_DEFAULTS.heights['.b-card .mark'], 32);
   assert.equal(AUDIT_DEFAULTS.heights['.d-id > .mark'], 44);
-  assert.deepEqual(AUDIT_DEFAULTS.mono, { selector: '.b-lab', family: 'ui-monospace, SFMono-Regular, Menlo, monospace' });
+  assert.deepEqual(AUDIT_DEFAULTS.mono, { selector: '.b-lab, .mv-cmd', family: 'ui-monospace, SFMono-Regular, Menlo, monospace' });
 });
 
 test('a box cut down by an ancestor that clamps its lines is not cut: the clamp ends its last line with an ellipsis', () => {

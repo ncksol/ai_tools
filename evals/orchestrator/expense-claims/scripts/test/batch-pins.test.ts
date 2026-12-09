@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { agentBundleSha256, agentsToPin, computePins, diffPins, readAgentRevision } from "../lib/batch/pins.ts";
+import { wintermuteAgentsDir } from "../lib/batch/state.ts";
 
 let dir: string;
 let agentsDir: string;
@@ -132,3 +133,13 @@ test("agentBundleSha256 hashes sorted [name, sha256] pairs and readAgentRevision
   assert.equal(readAgentRevision(installed, installedPins.agents), null);
 });
 
+
+test("live pins read Wintermute from its own marketplace, and from the frozen ai-tools copy only when that is all there is", () => {
+  const home = "/home/u";
+  const current = join(home, ".copilot", "installed-plugins", "wintermute", "wintermute", "com.github.copilot", "agents");
+  const legacy = join(home, ".copilot", "installed-plugins", "ai-tools", "wintermute", "com.github.copilot", "agents");
+  assert.equal(wintermuteAgentsDir(home, (path) => path === current || path === legacy), current);
+  assert.equal(wintermuteAgentsDir(home, (path) => path === current), current);
+  assert.equal(wintermuteAgentsDir(home, (path) => path === legacy), legacy);
+  assert.equal(wintermuteAgentsDir(home, () => false), current);
+});

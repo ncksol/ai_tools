@@ -1,5 +1,14 @@
 # Wintermute quick start
 
+> [!IMPORTANT]
+> **Wintermute has moved to [ncksol/wintermute](https://github.com/ncksol/wintermute).** This copy in the `ai-tools` marketplace is frozen at version 1.10.1 and gets no more updates. To move, stop any dashboard you started with `npm start`, run these commands, then restart the Copilot app ([full steps](https://github.com/ncksol/wintermute/blob/main/plugin/README.md#moving-from-the-ai-tools-marketplace)):
+>
+> ```bash
+> copilot plugin marketplace add ncksol/wintermute
+> copilot plugin uninstall wintermute@ai-tools
+> copilot plugin install wintermute@wintermute
+> ```
+
 Wintermute is a plugin for the GitHub Copilot app that runs a team of agent sessions for you. You describe the work to one orchestrator agent, `wintermute-core`. It plans the work, hands each part to its own child session, has the results reviewed and checked, and brings you only the decisions that need you. A dashboard shows what every session is doing, what it costs and what waits on you.
 
 ## What you need

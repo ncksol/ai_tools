@@ -1,3 +1,12 @@
+> [!IMPORTANT]
+> **Wintermute has moved to [ncksol/wintermute](https://github.com/ncksol/wintermute).** This copy in the `ai-tools` marketplace is frozen at version 1.10.1 and gets no more updates. To move, stop any dashboard you started with `npm start`, run these commands, then restart the Copilot app ([full steps](https://github.com/ncksol/wintermute/blob/main/plugin/README.md#moving-from-the-ai-tools-marketplace)):
+>
+> ```bash
+> copilot plugin marketplace add ncksol/wintermute
+> copilot plugin uninstall wintermute@ai-tools
+> copilot plugin install wintermute@wintermute
+> ```
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.svg">

@@ -89,7 +89,10 @@ test('the server, the UI and the extension avoid APIs newer than Node 18', () =>
 });
 
 test('the page loads nothing from elsewhere and the server only calls itself', () => {
-  for (const file of sources(path.join(root, 'ui'), /\.(mjs|css|html)$/)) assert.doesNotMatch(readFileSync(file, 'utf8'), /https?:\/\//, name(file));
+  // The only address is the moved notice's link to the migration steps, which the page never loads.
+  const link = "export const MOVED_URL = 'https://github.com/ncksol/wintermute/blob/main/plugin/README.md#moving-from-the-ai-tools-marketplace';";
+  assert.ok(readFileSync(path.join(root, 'ui', 'app.mjs'), 'utf8').includes(link));
+  for (const file of sources(path.join(root, 'ui'), /\.(mjs|css|html)$/)) assert.doesNotMatch(readFileSync(file, 'utf8').replace(link, ''), /https?:\/\//, name(file));
   for (const file of serverFiles) {
     for (const match of readFileSync(file, 'utf8').matchAll(/\bfetch\(([^,)]*)/g)) assert.match(match[1], /^`http:\/\/127\.0\.0\.1:/, `${name(file)}: fetch(${match[1]}`);
   }

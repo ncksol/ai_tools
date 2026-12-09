@@ -128,8 +128,8 @@ export const COCKPIT_AUDIT = Object.freeze({
   lineHeights: [16, 20, 24, 40],
   weights: [400, 500],
   fontFamily: 'system-ui, -apple-system, "Segoe UI", sans-serif',
-  atoms: '.ck-panel,.ck-tile,.ck-need,.ck-pr,.ck-log-row,.ck-model,.ck-leg li,.ck-row,.ck-dot,.ck-light,.ck-bar,.ck-hud,.ck-qual button,.ck-note button,.ck-out',
-  containers: '.ck-panel,.ck-tile,.ck-need,.ck-pr,.ck-log-row,.ck-note,.ck-out,.ck',
+  atoms: '.ck-panel,.ck-tile,.ck-need,.ck-pr,.ck-log-row,.ck-model,.ck-leg li,.ck-row,.ck-dot,.ck-light,.ck-bar,.ck-hud,.ck-qual button,.ck-note button,.ck-out,.ck-moved',
+  containers: '.ck-panel,.ck-tile,.ck-need,.ck-pr,.ck-log-row,.ck-note,.ck-out,.ck-moved,.ck',
   follows: [],
   padding: { '.ck-panel': 16, '.d-full > .ck-tile': 12, '.d-two > .ck-tile': 8, '.d-one > .ck-tile': 8, '.ck-need': 8, '.ck-note': 16 },
   heights: { '.ck-ph': 20, '.ck-hud': 24, '.ck-qual button': 24, '.ck-pr': 40, '.ck-log-row': 20, '.ck-leg li': 20, '.ck-dot': 8, '.ck-light': 12, '.ck-bar': 4, '.d-full > .ck-tile': 80, '.d-two > .ck-tile': 48, '.d-one > .ck-tile': 32 },
@@ -147,7 +147,7 @@ export const expandAll = (rects, px) => Object.fromEntries(Object.entries(rects)
 /** Runs in the page: the visible panels, top line, quality switch, out-of-date notice and note, in window px. */
 function readRects() {
   const out = {};
-  for (const el of document.querySelectorAll('.ck-panel, .ck-hud, .ck-qual, .ck-note, .ck-out')) {
+  for (const el of document.querySelectorAll('.ck-panel, .ck-hud, .ck-qual, .ck-note, .ck-out, .ck-moved')) {
     const r = el.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) out[el.id] = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
   }

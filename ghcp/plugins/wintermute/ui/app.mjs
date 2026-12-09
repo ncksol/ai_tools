@@ -271,6 +271,23 @@ export function renderApp(view) {
   return top + liveHtml(view);
 }
 
+/** This copy is the last release from the ai-tools marketplace; every page says where Wintermute went and how to move. */
+export const MOVED_URL = 'https://github.com/ncksol/wintermute/blob/main/plugin/README.md#moving-from-the-ai-tools-marketplace';
+export const MOVED_COMMANDS = Object.freeze([
+  'copilot plugin marketplace add ncksol/wintermute',
+  'copilot plugin uninstall wintermute@ai-tools',
+  'copilot plugin install wintermute@wintermute',
+]);
+
+export function movedHtml() {
+  const commands = MOVED_COMMANDS.map(command => `<li><code class="mv-cmd">${esc(command)}</code></li>`).join('');
+  return '<section class="mv" role="note" aria-label="Wintermute has moved" data-moved>'
+    + '<p><span class="mv-h">Wintermute has moved to ncksol/wintermute.</span> This copy, from the ai-tools marketplace, gets no more updates. '
+    + 'To move, stop any dashboard you started with npm start, run these commands, then restart the Copilot app:</p>'
+    + `<ul class="mv-cmds">${commands}</ul>`
+    + `<a class="mv-link" href="${esc(MOVED_URL)}" target="_blank" rel="noopener noreferrer">How to move, step by step</a></section>`;
+}
+
 function versionNoticeHtml(view) {
   const notice = versionNotice(view);
   if (!notice) return '';
@@ -280,7 +297,7 @@ function versionNoticeHtml(view) {
 function topHtml(view) {
   const current = view.page === 'run' ? 'history' : view.page;
   const pages = ['live', 'history'].map(page => `<button type="button" data-page="${page}" aria-pressed="${current === page}">${page === 'live' ? 'Live' : 'History'}</button>`).join('');
-  return `<div class="d-top"><div class="seg" role="group" aria-label="Dashboard">${pages}</div><div class="d-top-r">${pickerHtml(view)}${statusHtml(view)}<div class="d-tools">${cockpitControlHtml(view)}${themeControlHtml(view.theme)}</div></div></div>`
+  return movedHtml() + `<div class="d-top"><div class="seg" role="group" aria-label="Dashboard">${pages}</div><div class="d-top-r">${pickerHtml(view)}${statusHtml(view)}<div class="d-tools">${cockpitControlHtml(view)}${themeControlHtml(view.theme)}</div></div></div>`
     + versionNoticeHtml(view)
     + (view.page === 'live' ? cockpitAddressHtml(view.cockpitNote ?? null) : '');
 }

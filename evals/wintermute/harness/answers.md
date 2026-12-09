@@ -1,1 +1,0 @@
-No interactive answers are supplied. Human questions, approval waits and driver nudges invalidate the unattended trial. All normal decisions and landing approvals are already covered by kickoff-rules.md.

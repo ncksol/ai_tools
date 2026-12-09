@@ -1,5 +1,5 @@
 /** HTML for the cockpit's panels, its top line, its quality switch and its note. Pure: Node tests import it. */
-import { versionNotice } from './app.mjs';
+import { MOVED_URL, versionNotice } from './app.mjs';
 import { count, countdown, credits, dur, esc, liveTime, plural, usdRounded } from './format.mjs';
 import { runClockEnd, runEnd } from './model.mjs';
 import { activityRows, clockText, costView, dateText, legend, needRows, nextCheckAt, prRows, runLine, stateWord, tileGrid, timeText, unitCounts } from './cockpit-model.mjs';
@@ -115,6 +115,10 @@ export function outHtml({ serverVersion = null, installedVersion = null } = {}) 
   const notice = versionNotice({ serverVersion, installedVersion });
   return notice ? `<p data-version-notice>${esc(notice.text)}</p>` : '';
 }
+
+/** The short form of the regular view's notice that Wintermute has moved; the link has the full steps. */
+export const movedLineHtml = () => '<span>Wintermute has moved to ncksol/wintermute. This copy gets no more updates.</span> '
+  + `<a href="${esc(MOVED_URL)}" target="_blank" rel="noopener noreferrer">How to move</a>`;
 
 export const qualityHtml = quality => QUALITIES.map(name => `<button type="button" data-quality="${name}" aria-pressed="${name === quality}">${QUALITY_WORDS[name]}</button>`).join('');
 
