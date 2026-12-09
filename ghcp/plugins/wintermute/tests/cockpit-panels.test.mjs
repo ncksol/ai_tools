@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { activityHtml, clockHtml, costHtml, hudHtml, needsHtml, noteHtml, outHtml, prsHtml, qualityHtml, statusHtml, unitsHtml } from '../ui/cockpit-panels.mjs';
+import { activityHtml, clockHtml, costHtml, hudHtml, movedLineHtml, needsHtml, noteHtml, outHtml, prsHtml, qualityHtml, statusHtml, unitsHtml } from '../ui/cockpit-panels.mjs';
 import { timeText } from '../ui/cockpit-model.mjs';
 import { NOW, deepFreeze, exampleSnapshot } from './helpers/ui.mjs';
 
@@ -160,5 +160,6 @@ test('the top line, the out-of-date notice, the quality switch and the note', ()
   assert.equal(outHtml({ serverVersion: '0.2.0', installedVersion: '0.2.0' }), '');
   assert.equal(outHtml({ serverVersion: '0.1.7', installedVersion: null }), '');
   assert.equal(qualityHtml('balanced'), '<button type="button" data-quality="high" aria-pressed="false">High</button><button type="button" data-quality="balanced" aria-pressed="true">Balanced</button>');
+  assert.equal(movedLineHtml(), '<span>Wintermute has moved to ncksol/wintermute. This copy gets no more updates.</span> <a href="https://github.com/ncksol/wintermute/blob/main/plugin/README.md#moving-from-the-ai-tools-marketplace" target="_blank" rel="noopener noreferrer">How to move</a>');
   assert.match(noteHtml(), /Make this window larger to see the cockpit\.[\s\S]*data-tab="cards">Open the regular view<\/button>/);
 });

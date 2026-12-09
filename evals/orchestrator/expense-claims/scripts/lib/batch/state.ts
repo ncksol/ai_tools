@@ -288,13 +288,24 @@ export interface BatchState {
   warnings: string[];
 }
 
+/**
+ * The installed Wintermute agents: from its own marketplace (`wintermute@wintermute`) when installed, else from the
+ * frozen `wintermute@ai-tools` copy. With neither installed it names the new path, so preflight points at the current install.
+ */
+export function wintermuteAgentsDir(home: string, exists: (path: string) => boolean = existsSync): string {
+  const dir = (marketplace: string) => join(home, ".copilot", "installed-plugins", marketplace, "wintermute", "com.github.copilot", "agents");
+  const current = dir("wintermute");
+  const legacy = dir("ai-tools");
+  return !exists(current) && exists(legacy) ? legacy : current;
+}
+
 export function defaultPaths() {
   const home = homedir();
   return {
     batchesDir: join(home, "orch-evals", "batches"),
     runsDir: join(home, "orch-evals"),
     stateDir: join(home, ".copilot", "session-state"),
-    agentsDir: join(home, ".copilot", "installed-plugins", "ai-tools", "wintermute", "com.github.copilot", "agents"),
+    agentsDir: wintermuteAgentsDir(home),
     userAgentsDir: join(home, ".copilot", "agents"),
     appDb: join(home, ".copilot", "data.db"),
     appPlist: "/Applications/GitHub.app/Contents/Info.plist",

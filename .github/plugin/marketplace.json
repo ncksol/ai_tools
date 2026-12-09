@@ -27,8 +27,8 @@
     },
     {
       "name": "wintermute",
-      "description": "An orchestrator agent for the GitHub Copilot app and a watch-only dashboard for agent swarms: sessions, sub-agents, cost, stuck detection and run history.",
-      "version": "1.10.0",
+      "description": "Moved to ncksol/wintermute: this copy gets no more updates; see github.com/ncksol/wintermute to move. An orchestrator agent for the GitHub Copilot app and a watch-only dashboard for agent swarms: sessions, sub-agents, cost, stuck detection and run history.",
+      "version": "1.10.1",
       "source": "./ghcp/plugins/wintermute",
       "author": {
         "name": "Nick Sologoub"

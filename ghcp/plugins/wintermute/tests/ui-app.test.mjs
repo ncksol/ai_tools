@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PICK_KEY, RELOAD_KEY, RESTORED_KEY, SHOWN_KEY, STALE_AFTER_POLLS, baseSearch, coalesced, compareVersions, dataStaleSince, historyReloadWanted, isNarrow, keptDefault, lifecycleKey, reloadCarry, reloadDecision, reloadSearch, renderApp, retryBudget, runLoader, staleChoice, staleShown, startShown, startSwarm, versionNotice, waitingHtml } from '../ui/app.mjs';
+import { MOVED_COMMANDS, MOVED_URL, PICK_KEY, RELOAD_KEY, RESTORED_KEY, SHOWN_KEY, STALE_AFTER_POLLS, baseSearch, coalesced, compareVersions, dataStaleSince, historyReloadWanted, isNarrow, keptDefault, lifecycleKey, reloadCarry, reloadDecision, reloadSearch, renderApp, retryBudget, runLoader, staleChoice, staleShown, startShown, startSwarm, versionNotice, waitingHtml } from '../ui/app.mjs';
 import { NOW, deepFreeze, exampleSnapshot, fixture } from './helpers/ui.mjs';
 
 const view = (overrides = {}) => ({
@@ -580,6 +580,21 @@ test('the out-of-date notice shows only when a newer installed plugin is served 
   }
   assert.doesNotMatch(renderApp(view({ serverVersion: '0.2.0', installedVersion: '0.2.0' })), /data-version-notice/);
   assert.doesNotMatch(renderApp(view({ serverVersion: '0.1.7', installedVersion: null })), /data-version-notice/);
+});
+
+test('every page starts with the notice that Wintermute has moved, with the commands and the link to the steps', () => {
+  const views = [
+    view(), view({ host: 'canvas' }), view({ snapshot: null, swarms: [] }), view({ tab: 'board', narrow: true }),
+    view({ page: 'history', runs: [] }), view({ page: 'run', run: fixture('example-run-summary.json') }),
+  ];
+  for (const v of views) {
+    const html = renderApp(v);
+    assert.ok(html.startsWith('<section class="mv" role="note" aria-label="Wintermute has moved" data-moved>'), `${v.page} ${v.tab}`);
+    assert.match(html, /Wintermute has moved to ncksol\/wintermute\.[\s\S]*gets no more updates/);
+    for (const command of MOVED_COMMANDS) assert.ok(html.includes(`<code class="mv-cmd">${command}</code>`), command);
+    assert.ok(html.includes(`<a class="mv-link" href="${MOVED_URL}" target="_blank" rel="noopener noreferrer">`));
+    assert.doesNotMatch(html.slice(0, html.indexOf('</section>')), /cockpit|button/i);
+  }
 });
 
 /** A runLoader whose fetches the test settles one by one: fetches[i].ok(run) or fetches[i].fail(). */

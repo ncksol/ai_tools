@@ -6,6 +6,27 @@ For every agent or dashboard change, run `npm run release:bump -- <version|patch
 
 After merging, run `npm run release:publish -- --dry-run`, then `npm run release:publish`, from clean main at origin/main. The publisher validates the package, creates and pushes the annotated `wintermute-vX.Y.Z` tag, then creates a GitHub Release from that section. It refuses existing tags and unfinished notes. The marketplace follows main.
 
+## 1.10.1 — 2026-12-09
+
+This is the last release of Wintermute from the `ai-tools` marketplace. Wintermute has moved to its own repository and marketplace, [ncksol/wintermute](https://github.com/ncksol/wintermute), and new releases come only from there. This copy gets no more updates.
+
+### Changed
+
+- The dashboard shows a permanent notice at the top of every page, in both themes, that Wintermute has moved and this copy gets no more updates, with the commands to move and a link to the [steps](https://github.com/ncksol/wintermute/blob/main/plugin/README.md#moving-from-the-ai-tools-marketplace).
+- The README and the quick start open with the same notice, and the plugin's entry in the `ai-tools` marketplace starts with "Moved to ncksol/wintermute".
+
+### How to move
+
+If you started the dashboard in a browser with `npm start`, stop it first with Ctrl+C. Then run:
+
+```bash
+copilot plugin marketplace add ncksol/wintermute
+copilot plugin uninstall wintermute@ai-tools
+copilot plugin install wintermute@wintermute
+```
+
+Then restart the Copilot app. Don't keep both installed: they share agent IDs, the canvas id and the dashboard port.
+
 ## 1.10.0 — 2026-11-24
 
 ### Changed

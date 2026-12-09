@@ -38,11 +38,17 @@ This repo is also a **Copilot CLI plugin marketplace** (`ai-tools`). Plugins are
 | Plugin | What it does | Install |
 |---|---|---|
 | [`adr-authoring`](./ghcp/plugins/adr-authoring/README.md) | Writes evidence-led architecture decision records in **Microsoft Learn-inspired style**. Bundles an agent, a skill, a fixed template, four example pairs, structural validation, and fourteen evaluation briefs. Preserves accepted records and checks decision relevance and audience fit. | `copilot plugin install adr-authoring@ai-tools` |
-| [`wintermute`](./ghcp/plugins/wintermute/README.md) | The **`wintermute-core` orchestrator** for the GitHub Copilot app and a **watch-only dashboard** for the swarms it runs. `wintermute-core` plans work and hands it to child sessions, which run as its `wintermute-peon` helper. The dashboard shows one card per child session or running sub-agent with its state, progress, cost and anything waiting for you, plus a timeline, plan, board and run history; it opens as a canvas in the Copilot app or in a browser, reads Copilot's local data read-only, and its only network requests are read-only `gh` and `az` queries about pull requests. Agents and dashboard share one version and update together. | `copilot plugin install wintermute@ai-tools` |
+| [`wintermute`](https://github.com/ncksol/wintermute) | **Moved to [ncksol/wintermute](https://github.com/ncksol/wintermute).** The `wintermute-core` orchestrator for the GitHub Copilot app and a watch-only dashboard for its swarms. This marketplace keeps a frozen 1.10.1 copy only so existing installs keep working; it gets no more updates. | `copilot plugin marketplace add ncksol/wintermute`, then `copilot plugin install wintermute@wintermute` |
 
 `adr-authoring` is a documentation workflow, not a PR-review tool. Ask it to draft an ADR in chat, write an authorized Markdown file, or review an existing ADR. It records supplied decisions by default and recommends architecture only when explicitly asked. Its structural checks do not establish factual accuracy or model-output consistency.
 
-`wintermute` ships the orchestrator with the dashboard that watches it, so one `copilot plugin update` updates both. Its agents run under plugin IDs such as `wintermute:wintermute-core`; the dashboard canvas is `swarm-dashboard`. The dashboard reads Copilot's local session data, so it shows the swarms that run on the same machine. New to it? Start with the [quick start](./ghcp/plugins/wintermute/QUICKSTART.md). Its [CHANGELOG](./ghcp/plugins/wintermute/CHANGELOG.md) lists each release.
+`wintermute` now lives in its own repository and marketplace, [ncksol/wintermute](https://github.com/ncksol/wintermute), with its eval kit and design docs. If you installed it as `wintermute@ai-tools`, move to the new marketplace: stop any dashboard you started with `npm start`, run the commands below, then restart the Copilot app. Don't keep both installed. The [full steps](https://github.com/ncksol/wintermute/blob/main/plugin/README.md#moving-from-the-ai-tools-marketplace) are in its README.
+
+```bash
+copilot plugin marketplace add ncksol/wintermute
+copilot plugin uninstall wintermute@ai-tools
+copilot plugin install wintermute@wintermute
+```
 
 ### Skills
 
@@ -68,12 +74,7 @@ Those three are **safe by design**: they only inspect and report. They will not 
 
 #### Orchestrator agents (in the `wintermute` plugin)
 
-These two agents ship in the [`wintermute`](./ghcp/plugins/wintermute/README.md) plugin, not as loose files: install the plugin with `copilot plugin install wintermute@ai-tools`. Their runtime IDs are `wintermute:<name>`, for example `wintermute:wintermute-core`; the agent picker shows the plain name.
-
-| Agent | What it does | How to invoke |
-|---|---|---|
-| [`wintermute-core`](./ghcp/plugins/wintermute/com.github.copilot/agents/wintermute-core.agent.md) | Coordinator for multi-PR work in the GitHub Copilot app. Plans, delegates, and tracks, and may do a quick job itself: one it can finish in about five tool calls or about two minutes, such as reading a file or log, a grep, a `git` or `gh` status check, one web fetch, a note in its session files, or a small edit committed and pushed on its own session branch. Everything else goes to child sessions that run as `wintermute-peon`: owner sessions for owned work and one-off sessions for one-off jobs. It never starts sub-agents. It plans that work up front for wall-clock speed: it runs units in parallel, stacks a dependent unit on its parent's pushed branch, and plans each unit's review and claims check. Keeps its plan and a registry of child sessions in the session SQL database. Picks a model and reasoning effort for every child session from the tiers in its "Models and effort" section; edit them to match the models you have. Follows version 1 of the swarm dashboard data contract: each child report starts with a status line, a `children` table records each child's branch, PR and outcome, and every question to you is tagged with the units it concerns. It has shell, file, search and web tools for those quick jobs, and the app's `create_pull_request` and `update_pull_request` tools for its own PR, but no MCP tools. It never writes to a child's branch or worktree, and never reviews or checks work itself: its own commits get a PR, a claims check and a review from another vendor, like any child's unit. | Select it as the session's agent in the GitHub Copilot app, before your first message: add the `wintermute-core` chip from the composer's **+** menu, or pick it with `/agent`. Its ID is `wintermute:wintermute-core`. |
-| [`wintermute-peon`](./ghcp/plugins/wintermute/com.github.copilot/agents/wintermute-peon.agent.md) | The agent every child session of `wintermute-core` runs as. Has shell, file, search, web, GitHub and PR tools, but no tools to start sub-agents or sessions; it asks the orchestrator for a helper instead. Reports in the swarm dashboard format. | Not invoked directly, and hidden from the agent picker. `wintermute-core` sets it as each child session's agent, as `wintermute:wintermute-peon`. |
+The `wintermute-core` orchestrator and its `wintermute-peon` worker ship in the `wintermute` plugin, which has moved to [ncksol/wintermute](https://github.com/ncksol/wintermute). Install it from there; see [Plugins](#plugins) for how to move an existing install.
 
 ---
 
@@ -146,13 +147,7 @@ copilot plugin install adr-authoring@ai-tools
 
 Direct installs from a repo, URL or local path (`copilot plugin install ./ghcp/plugins/adr-authoring`) still work, but the CLI marks them deprecated in favour of `plugin@marketplace`.
 
-For the orchestrator agents and the swarm dashboard, install `wintermute`. The [quick start](./ghcp/plugins/wintermute/QUICKSTART.md) shows how to start your first swarm.
-
-```bash
-copilot plugin install wintermute@ai-tools
-```
-
-To update it, run `copilot plugin update wintermute@ai-tools`. After you install or update it, start new sessions, or restart the Copilot app, to get the new agents: a running session keeps the agents it started with. Reloading extensions in a session, or restarting the app, refreshes the dashboard canvas. Changes to the agents reach you through a plugin update after they merge, not through `git pull`.
+For the orchestrator agents and the swarm dashboard, install `wintermute` from its own marketplace, [ncksol/wintermute](https://github.com/ncksol/wintermute), not from `ai-tools`; its README has the install and update steps.
 
 ### Option 1: Symlink (recommended — you get updates with `git pull`)
 
@@ -284,19 +279,7 @@ ai_tools/
         │   ├── evaluations/           ← ten briefs and a repeatability procedure
         │   ├── scripts/               ← structural and packaging validators
         │   └── tests/
-        └── wintermute/                ← the orchestrator agents and the swarm dashboard
-            ├── plugin.json
-            ├── package.json
-            ├── CHANGELOG.md
-            ├── QUICKSTART.md          ← start here
-            ├── DASHBOARD.md           ← the dashboard guide, with screenshots
-            ├── docs/images/           ← the README banner and the dashboard screenshots
-            ├── engine/                ← reads Copilot's local data into swarm snapshots
-            ├── server/                ← local server, shared port and canvas host
-            ├── ui/                    ← the dashboard page, no build step
-            ├── com.github.copilot/    ← agents/ (the orchestrator agents) and the canvas extension
-            ├── scripts/               ← launcher, snapshot command, layout check, validator
-            └── tests/
+        └── wintermute/                ← frozen 1.10.1 copy for existing installs; moved to ncksol/wintermute
 ```
 
 The top-level `ghcp/` namespace leaves room for more Copilot-CLI things later, and for sibling namespaces for other tools — `claude/`, `cursor/`, `prompts/`, etc. — as the collection grows.
