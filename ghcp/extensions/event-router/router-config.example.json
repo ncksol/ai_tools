@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "enabled": true,
+  "dryRun": true,
+  "watcherSessionId": "<watcher-session-id>",
+  "excludedSessionIds": [
+    "<watcher-session-id>",
+    "<coordinator-session-id>"
+  ],
+  "delivery": {
+    "source": "system",
+    "userAcceptedDefaultSource": false
+  },
+  "schedule": {
+    "timezone": null,
+    "workingDays": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "start": "08:30",
+    "end": "18:30",
+    "offHours": "queue",
+    "urgent": []
+  },
+  "debounce": {
+    "quietMs": 8000,
+    "maxMs": 20000
+  },
+  "limits": {
+    "maxWakesPerHour": 12,
+    "maxEventsPerPrompt": 20,
+    "pendingMax": 500,
+    "dedupeCapacity": 2000
+  },
+  "includeTitles": false,
+  "adapters": {
+    "usernoted": {
+      "enabled": true,
+      "dbPath": "~/Library/Group Containers/group.com.apple.usernoted/db2/db",
+      "bundleIds": {
+        "com.microsoft.outlook": "outlook",
+        "com.microsoft.teams2": "teams"
+      },
+      "safetyPollSec": 60
+    },
+    "copilotDataDb": {
+      "enabled": true,
+      "dbPath": "~/.copilot/data.db",
+      "activityTypes": [
+        "agent_asking",
+        "agent_error",
+        "agent_plan_ready",
+        "pr_changes_requested",
+        "pr_comment_added",
+        "pr_ready_to_merge",
+        "pr_merged"
+      ],
+      "emitInterrupted": true,
+      "safetyPollSec": 30
+    },
+    "github": {
+      "enabled": true,
+      "accounts": [
+        {
+          "label": "primary",
+          "tokenEnv": "GH_TOKEN",
+          "ghUser": null
+        },
+        {
+          "label": "secondary",
+          "tokenEnv": null,
+          "ghUser": "<secondary-login>"
+        }
+      ],
+      "minPollSec": 60,
+      "participating": true
+    },
+    "ado": {
+      "enabled": false,
+      "organization": "<ado-org>",
+      "tenantId": "<tenant-id>",
+      "projects": [
+        "<ado-project>"
+      ],
+      "pollSec": 60,
+      "maxPrsPerProject": 50,
+      "selfHealMsalCache": true
+    },
+    "socket": {
+      "enabled": true,
+      "path": null,
+      "maxLineBytes": 4096,
+      "maxEventsPerMinute": 60
+    }
+  }
+}
