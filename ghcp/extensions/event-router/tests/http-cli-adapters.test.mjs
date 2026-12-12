@@ -19,6 +19,8 @@ function fixture() {
   let now = Date.parse(stamp);
   const config = structuredClone(defaults), state = emptyState(config.limits.dedupeCapacity), logs = [];
   Object.assign(config.adapters.ado,{organization:'example',tenantId:randomUUID(),projects:[project]});
+  // The shipped default asks for no environment variables; these tests exercise the granted-variable token path.
+  config.adapters.github.accounts[0].tokenEnv = 'GH_TOKEN';
   const clock = () => now, log = (...args) => logs.push(args);
   const {emit} = createRouter({config,id:randomUUID(),clock,log,store:{state,dirty() {},sync() {}},
     timers:{setTimeout() {},clearTimeout() {}}});

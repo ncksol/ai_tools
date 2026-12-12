@@ -17,7 +17,7 @@ async function installer(t,stubs,d=tmp(t)){
   return (await import(pathToFileURL(path.join(d,'scripts/install.mjs')).href)).install;}
 test('pre-join config and per-adapter refusal',t=>{
   const d=tmp(t),id=randomUUID(),c={schemaVersion:1,adapters:{github:{accounts:[{label:'work',tokenEnv:'GH_TOKEN_Work_Account'}]}}};
-  assert.equal(loadConfig(d,id).config,null);
+  assert.equal(loadConfig(d,id).config,null);assert.deepEqual(requested(validate({schemaVersion:1},id).config),[]);
   const p=installedPaths(pathToFileURL(path.join(d,id,'extensions/event-router/extension.mjs')));
   assert.equal(p.id,id);assert.equal(p.files,path.join(d,id,'files'));
   const v=validate({...c,extraKey:true},id);assert.deepEqual(requested(v.config),['GH_TOKEN_Work_Account']);
@@ -64,9 +64,14 @@ test('UUID identities are canonical and WorkIQ feed names are unique',t=>{
   assert.equal(validate({...live,excludedSessionIds:[id.toUpperCase(),id]},id).errors.copilotDataDb,'exclusions-required');
   const v=validate({...live,watcherSessionId:id.toUpperCase(),excludedSessionIds:[id.toUpperCase(),other.toUpperCase()]},id);
   assert.equal(v.errors.copilotDataDb,undefined);assert.equal(v.config.watcherSessionId,id);assert.deepEqual(v.config.excludedSessionIds,[id,other]);
-  const f={name:'mail',toolName:'tool',deltaLinkArg:'delta',nextLinkArg:'next',arguments:{}},w=feeds=>({schemaVersion:1,adapters:{workiqDelta:{enabled:true,serverName:'workiq',feeds}}});
-  assert.equal(validate(w([f]),id).errors.workiqDelta,undefined);
-  assert.equal(validate(w([f,{...f,toolName:'other'}]),id).errors.workiqDelta,'delta-config');
+  const f={name:'calendar',toolName:'call_function',scope:'calendar',route:'/me/calendarView/delta',arguments:{},deltaLinkArg:'functionUrl',nextLinkArg:'functionUrl'},
+    w=feeds=>({schemaVersion:1,adapters:{workiqDelta:{enabled:true,serverName:'workiq',feeds}}});
+  for(const ok of [f,{...f,windowDays:1},{...f,windowDays:14},{...f,name:'cal-2'}])assert.equal(validate(w([ok]),id).errors.workiqDelta,undefined);
+  assert.equal(validate(w([f,{...f,windowDays:7}]),id).errors.workiqDelta,'delta-config');
+  // Anything Probe P5 did not prove is refused up front.
+  for(const bad of [{name:'Calendar'},{name:'constructor'},{name:'x'.repeat(33)},{toolName:'other'},{scope:'mail-folder'},{route:'/me/messages/delta'},
+    {deltaLinkArg:'url'},{nextLinkArg:'next'},{arguments:{scope:'calendar'}},{arguments:null},{windowDays:0},{windowDays:15},{windowDays:1.5},{startArg:'start'}])
+    assert.equal(validate(w([{...f,...bad}]),id).errors.workiqDelta,'delta-config',JSON.stringify(bad));
 });
 test('state with fields the router could misread is quarantined before scheduling',t=>{
   const d=tmp(t),f=path.join(d,'router-state.json'),c=validate({schemaVersion:1},randomUUID()).config;
@@ -92,11 +97,11 @@ test('config is staged before the code swap, and a failed publication restores t
   const opts={home,session:id,config:path.join(home,'missing.json'),replaceConfig:true};
   assert.throws(()=>install(opts),{code:'ENOENT'});assert.ok(fs.existsSync(marker));
   fs.writeFileSync(local,'{"schemaVersion":2}');assert.throws(()=>install({...opts,config:local}),/invalid-config/);assert.ok(fs.existsSync(marker));
-  fs.writeFileSync(local,'{"schemaVersion":1,"dryRun":false}');
+  const body='{"schemaVersion":1,"dryRun":false,"adapters":{"copilotDataDb":{"enabled":false}}}';fs.writeFileSync(local,body);
   assert.throws(()=>install({...opts,config:local},{beforeConfig(){throw Error('publish');}}),/publish/);
   assert.ok(fs.existsSync(marker));assert.deepEqual(fs.readdirSync(ext),['event-router']);assert.equal(fs.readFileSync(cfg,'utf8'),old);
   assert.equal(fs.readdirSync(path.dirname(cfg)).some(n=>n.includes('.new-')),false);
-  install({...opts,config:local});assert.equal(fs.existsSync(marker),false);assert.equal(fs.readFileSync(cfg,'utf8'),'{"schemaVersion":1,"dryRun":false}');
+  install({...opts,config:local});assert.equal(fs.existsSync(marker),false);assert.equal(fs.readFileSync(cfg,'utf8'),body);
 });
 test('a missing live build is restored from its backup before the new payload is read',async t=>{
   const src=tmp(t),install=await installer(t,['extension.mjs','adapters/usernoted.mjs'],src);
@@ -112,4 +117,18 @@ test('a missing live build is restored from its backup before the new payload is
   fs.writeFileSync(cfg,'{"schemaVersion":1}',{mode:0o644});fs.chmodSync(cfg,0o644);fs.renameSync(live,path.join(ext,'.event-router.backup-79'));
   assert.throws(()=>install({home,session:id}),/unsafe-config/);
   assert.deepEqual(fs.readdirSync(ext),['event-router']);assert.ok(fs.existsSync(path.join(live,'old-build')));
+});
+test('a --config with any adapter error is refused before the swap; warnings and errors are reported',async t=>{
+  const install=await installer(t,['extension.mjs','adapters/usernoted.mjs']);
+  const home=tmp(t),id=randomUUID(),owner=path.join(home,'session-state',id),ext=path.join(owner,'extensions'),live=path.join(ext,'event-router');
+  const cfg=path.join(owner,'files/router-config.json'),local=path.join(home,'input.json');fs.mkdirSync(owner,{recursive:true});
+  const broken={schemaVersion:1,adapters:{github:{accounts:[{label:'Bad Label'}]},ado:{enabled:true}}};fs.writeFileSync(local,JSON.stringify(broken));
+  for(const dryRun of [true,false])
+    assert.throws(()=>install({home,session:id,config:local,dryRun}),{message:'invalid-config:adapters:github=account-label,ado=ado-config'});
+  assert.deepEqual(fs.readdirSync(ext),[]);assert.equal(fs.existsSync(cfg),false);
+  fs.writeFileSync(local,'{"schemaVersion":1,"extra":true}');const r=install({home,session:id,config:local});
+  assert.deepEqual(r.validation,{errors:{},warnings:['unknown:config.extra']});fs.writeFileSync(path.join(live,'old-build'),'');const old=fs.readFileSync(cfg,'utf8');
+  fs.writeFileSync(local,JSON.stringify(broken));
+  assert.throws(()=>install({home,session:id,config:local,replaceConfig:true}),/invalid-config:adapters:github=account-label/);
+  assert.ok(fs.existsSync(path.join(live,'old-build')));assert.deepEqual(fs.readdirSync(ext),['event-router']);assert.equal(fs.readFileSync(cfg,'utf8'),old);
 });
