@@ -17,14 +17,14 @@ export function install({home=process.env.COPILOT_HOME??path.join(os.homedir(),'
   const safe=s=>s.isDirectory()&&s.uid===process.getuid()&&!(s.mode&0o022);
   for(const p of [owner,ext,dir,live]){const s=fs.lstatSync(p,{throwIfNoEntry:false});if(s&&!safe(s))throw Error('unsafe-directory');}
   if(replaceConfig&&!config)throw Error('missing-config-input');
-  const existing=fs.lstatSync(cfg,{throwIfNoEntry:false});if(existing&&(!existing.isFile()||existing.uid!==process.getuid()||(existing.mode&0o077)))throw Error('unsafe-config');
-  const action=config?existing?(replaceConfig?'replace':'keep'):'copy':existing?'keep':'unconfigured';
   let restored=false;
-  // Recover an interrupted swap before reading the new payload, so a bad source or config cannot leave the session without a build.
+  // Recover an interrupted swap before inspecting the existing config or the new payload, so neither can leave the session without a build.
   if(!dryRun){fs.mkdirSync(ext,{recursive:true,mode:0o700});
     const old=fs.readdirSync(ext).filter(n=>/^\.event-router\.backup-\d+$/.test(n));
     if(!fs.existsSync(live)&&old.length>1)throw Error('multiple-backups-operator-selection-required');
     if(!fs.existsSync(live)&&old.length===1){const b=path.join(ext,old[0]);if(!safe(fs.lstatSync(b)))throw Error('unsafe-backup');fs.renameSync(b,live);restored=true;}}
+  const existing=fs.lstatSync(cfg,{throwIfNoEntry:false});if(existing&&(!existing.isFile()||existing.uid!==process.getuid()||(existing.mode&0o077)))throw Error('unsafe-config');
+  const action=config?existing?(replaceConfig?'replace':'keep'):'copy':existing?'keep':'unconfigured';
   const files=probe?['probe/extension.mjs','lib/sdk.mjs','lib/http.mjs','lib/delta.mjs','lib/guarded-sqlite.mjs']:['extension.mjs',...list('lib'),...list('adapters')];
   const {version}=JSON.parse(fs.readFileSync(path.join(src,'package.json'))),sourceCommit=git(['rev-parse','HEAD']),st=git(['status','--porcelain']);
   const manifest={name:'event-router',version,build:probe?'probe':'router',sourceCommit,sourceDirty:st===null?null:!!st,installedAt:new Date().toISOString(),files:{}};

@@ -120,8 +120,12 @@ test('every dispatch that may reach the runtime holds an hourly slot; over budge
   await a.r.init();a.r.emit(ev('lost'));
   for(const at of [8000,40000]){a.at(at);const d=a.r.pump();await new Promise(r=>setImmediate(r));a.at(at+30000);timeOut();await d;}
   assert.equal(calls.length,2);assert.deepEqual(marks,[1,2]);assert.equal(a.r.status().wakes.lastHour,2);
-  a.at(600000);await a.r.pump();assert.equal(calls.length,2);assert.equal(a.r.status().queue.pendingSendFailed,1);
-  a.at(3608001);await a.r.pump();assert.equal(calls.length,3);assert.equal(a.store.state.pending.length,0);assert.equal(a.r.status().wakes.lastHour,2);
+  // Kept slots carry the outcome time, so slow awaits cannot shorten the rolling hour.
+  assert.deepEqual(a.store.state.wakes.recent,[38000,70000].map(v=>new Date(t0+v).toISOString()));
+  a.at(600000);await a.r.pump();assert.equal(calls.length,2);assert.equal(a.r.status().queue.pendingSendFailed,1);assert.equal(a.r.status().wakes.rateLimited,true);
+  a.at(3608001);await a.r.pump();assert.equal(calls.length,2);assert.equal(a.r.status().wakes.rateLimited,true);
+  a.at(3638001);await a.r.pump();assert.equal(calls.length,3);assert.equal(a.store.state.pending.length,0);assert.equal(a.r.status().wakes.lastHour,2);
+  assert.equal(a.r.status().wakes.rateLimited,false);
 });
 test('a non-urgent batch that crosses the window end during dispatch checks is held',async()=>{
   let cross=null;const end=Date.parse('2026-03-09T18:30:01Z')-t0,meta={isProcessing:async()=>{if(cross)cross();return {processing:false};},activity:async()=>({hasActiveWork:false})};
@@ -154,4 +158,38 @@ test('a watch failure still runs the safety poll; a permanent fault still raises
   assert.deepEqual(events.map(e=>[e.kind,e.ref.adapter,e.ref.errorClass]),[['adapter-error','usernoted','schema-changed']]);
   const quiet=[],q=make(quiet,async()=>{throw fault('schema-changed',{permanent:true});});q.start();await step(0);q.stop();await step(1800000);
   assert.equal(quiet.length,0);assert.equal(queue.length,0);
+});
+test('a retried batch that splits at closing time keeps its id only for the entries that go out',async()=>{
+  const close=Date.parse('2026-03-09T18:30:00Z')-t0,open=Date.parse('2026-03-10T08:30:00Z')-t0;
+  for(const during of [true,false]){
+    let cross=null,saved=[];const sent=[],meta={isProcessing:async()=>{if(cross)cross();return {processing:false};},activity:async()=>({hasActiveWork:false})};
+    const a=rig({schedule:{timezone:'UTC',urgent:[{source:'webhook'}]}},undefined,{metadata:meta,
+      send:async o=>{sent.push({prompt:o.prompt,saved});if(sent.length===1)throw Error('send');}});
+    a.store.checkpoint=async()=>{saved=structuredClone(a.store.state.pending);};
+    await a.r.init();a.at(close-600000);a.r.emit([ev('late'),{...ev('page'),urgent:true}]);a.at(close-592000);await a.r.pump();
+    const B=a.store.state.pending[0].batchId;assert.ok(B);assert.equal(a.r.status().queue.pendingSendFailed,2);
+    if(during){a.at(close-1000);cross=()=>a.at(close);}else a.at(close+5000);
+    await a.r.pump();cross=null;assert.equal(sent.length,2,String(during));
+    const retry=sent[1].prompt,late=sent[1].saved.find(p=>p.event.ref.job==='late');
+    assert.ok(retry.includes('"batchId":"'+B+'"')&&retry.includes('"redelivery":true')&&retry.includes('"page"')&&!retry.includes('"late"'));
+    assert.deepEqual([late.batchId,late.attempts,late.dispatching],[null,0,false]);
+    assert.equal(a.r.status().queue.pendingOffHours,1);
+    a.at(open);await a.r.pump();a.at(open+8000);await a.r.pump();assert.equal(sent.length,3);
+    const fresh=sent[2].prompt;assert.ok(fresh.includes('"late"')&&!fresh.includes(B)&&fresh.includes('"redelivery":false'));
+  }
+});
+test('only a cursor seed or reset forces a synchronous write; routine progress is coalesced',async()=>{
+  const a=rig();let syncs=0,dirty=0;a.store.sync=()=>{syncs++;};a.store.dirty=()=>{dirty++;};await a.r.init();
+  const step=(f,want)=>{a.r.emit([],f);assert.equal(syncs,want);};
+  step(w=>{w.copilotDataDb={updatedAt:'a',sessions:{}};},1);
+  step(w=>{w.copilotDataDb.updatedAt='b';w.copilotDataDb.sessions.flags={x:1};},1);
+  step(w=>{w.github={pollIntervalSec:{x:60}};},2);step(w=>{w.github.pollIntervalSec.x=30;},2);
+  step(w=>{w.github.label={x:1};},3);step(w=>{w.usernoted={recId:9};},4);step(w=>{w.usernoted.recId=10;},4);
+  step(w=>{w.usernoted.recId=2;},5);step(w=>{delete w.github;},6);
+  assert.ok(dirty>=3);
+});
+test('timer delays stay inside the 32-bit timer range',async()=>{
+  const ds=[],a=rig({},undefined,{timers:{setTimeout(f,ms){ds.push(ms);return 1;},clearTimeout(){}}});await a.r.init();a.r.emit(ev('far'));
+  Object.assign(a.store.state.pending[0],{stage:'send-failed',attempts:1,batchId:'b',retryAt:1e15});a.at(8000);await a.r.pump();
+  assert.ok(ds.includes(2147483647));assert.ok(ds.every(d=>d>=1&&d<=2147483647));
 });

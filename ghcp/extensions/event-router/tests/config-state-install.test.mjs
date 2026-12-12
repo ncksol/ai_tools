@@ -75,7 +75,8 @@ test('state with fields the router could misread is quarantined before schedulin
     stage:'send-failed',attempts:1,retryAt:Date.now(),batchId:'b',dispatching:false,heldOffHours:false}];
   fs.writeFileSync(f,JSON.stringify(good));assert.equal(stateStore(d,2000).state.pending.length,1);
   const bad=[s=>{s.pending[0].retryAt='x';},s=>{s.pending[0].retryAt=undefined;},s=>{delete s.pending[0].event.detectedAt;},s=>{s.pending[0].event.ref=null;},
-    s=>{s.pending[0].batchId=7;},s=>{s.wakes.recent=['never'];},s=>{s.counters.pendingDropped='1';}];
+    s=>{s.pending[0].batchId=7;},s=>{s.wakes.recent=['never'];},s=>{s.counters.pendingDropped='1';},s=>{delete s.counters.pendingDropped;},
+    s=>{s.pending[0].event.source='out\nlook';s.pending[0].event.eventKey='out\nlook:1';}];
   for(const corrupt of bad){const v=structuredClone(good);corrupt(v);fs.writeFileSync(f,JSON.stringify(v));
     assert.deepEqual(stateStore(d,2000).state.pending,[]);assert.equal(fs.existsSync(f),false);}
   assert.equal(fs.readdirSync(d).filter(x=>x.startsWith('router-state.json.corrupt-')).length>=1,true);
@@ -106,5 +107,9 @@ test('a missing live build is restored from its backup before the new payload is
   assert.deepEqual(fs.readdirSync(ext),['event-router']);assert.ok(fs.existsSync(path.join(live,'old-build')));
   fs.chmodSync(stub,0o644);fs.renameSync(live,path.join(ext,'.event-router.backup-78'));
   assert.throws(()=>install({home,session:id,config:path.join(home,'missing.json')}),{code:'ENOENT'});
+  assert.deepEqual(fs.readdirSync(ext),['event-router']);assert.ok(fs.existsSync(path.join(live,'old-build')));
+  const cfg=path.join(home,'session-state',id,'files/router-config.json');fs.mkdirSync(path.dirname(cfg),{recursive:true});
+  fs.writeFileSync(cfg,'{"schemaVersion":1}',{mode:0o644});fs.chmodSync(cfg,0o644);fs.renameSync(live,path.join(ext,'.event-router.backup-79'));
+  assert.throws(()=>install({home,session:id}),/unsafe-config/);
   assert.deepEqual(fs.readdirSync(ext),['event-router']);assert.ok(fs.existsSync(path.join(live,'old-build')));
 });
