@@ -2,19 +2,24 @@
 
 ## Repository purpose
 
-This repo is a personal collection of **GitHub Copilot CLI artefacts** authored by the user: skills, custom agents, and plugins. The repository is itself a Copilot plugin marketplace named `ai-tools`.
+This repo is a personal collection of **GitHub Copilot CLI artefacts** authored by the user: skills, custom agents, plugins, and session extensions. The repository is itself a Copilot plugin marketplace named `ai-tools`.
 
-Most deliverables are markdown prompts loaded by the Copilot CLI at runtime — there is no application code, build, or lint configuration at the repository level. Individual plugins may vendor their own Node.js scripts and tests, and eval kits under evals/ have their own scripts and tests; those are the only things in the repo that are executed.
+Most deliverables are markdown prompts loaded by the Copilot CLI at runtime — there is no application code, build, or lint configuration at the repository level. Individual plugins may vendor their own Node.js scripts and tests, eval kits under evals/ have their own scripts and tests, and session extensions under `ghcp/extensions/` have their own entrypoint, install script and tests; those are the only things in the repo that are executed.
 
 ## Layout
 
 - Skills: `ghcp/skills/<skill-name>/SKILL.md`, plus any supporting files it links to by relative path (for example `references/*.md`); `SKILL.md` says when to read each one
+- Extensions: `ghcp/extensions/<name>/` (a session extension with its own `package.json`, tests and copy-on-install script; not a marketplace plugin, so no marketplace entry and no three-file version bump)
 - Custom agents: `ghcp/agents/<agent-name>.agent.md` (single file, not a directory)
 - Plugins: `ghcp/plugins/<plugin-name>/` (self-contained bundle). An Agent Plugins 1.0 plugin (a `plugin.json` with `$schema`) keeps its agents in `com.github.copilot/agents/<agent-name>.agent.md` and its skills in `skills/<skill-name>/SKILL.md` at the plugin root, with no `skills` field in `plugin.json`
 - Marketplace manifest: `.github/plugin/marketplace.json` (repository root, one file for all plugins)
 - Evals: `evals/<area>/<eval-name>/` (a self-contained eval kit with its own `package.json`, scripts, tests and runbook)
 
 Current contents:
+
+**Extensions:**
+
+- `event-router` — a zero-dependency Node 24 ESM session extension, copy-installed into one watcher session by `scripts/install.mjs`. It reads Notification Center, Copilot activity, GitHub notifications, Azure DevOps PRs, an optional WorkIQ calendar delta (calendar only: Probe P5 proved no other feed) and a private Unix socket, then wakes the watcher with metadata-only prompts. It never writes to those sources or edits automations; its private config and state stay in the session's `files/` folder and never in git. Runbook: `ghcp/extensions/event-router/README.md`.
 
 **Skills:**
 
@@ -126,6 +131,7 @@ Agent files (`ghcp/agents/<name>.agent.md`, or `com.github.copilot/agents/<name>
 ## Working in this repo
 
 - Skills and loose agents in `ghcp/agents/` have nothing to build, test, or lint. Validation = read the changed `SKILL.md` / `.agent.md` and any supporting files it links to, and confirm frontmatter parses, links resolve and the structure matches the conventions above.
+- Extensions have tests. After touching anything under `ghcp/extensions/<name>/`, run `npm test` from that extension's directory.
 - Plugins **do** have tests. After touching anything under `ghcp/plugins/<name>/` or the root `.github/plugin/marketplace.json`, run `npm test && npm run validate` from that plugin's directory.
 - For the frozen `wintermute` copy, also run `npm run check:layout` from its directory after any change under `ui/`; every view and every cockpit state must report 0 issues.
 - Eval kits have tests. After touching anything under `evals/orchestrator/expense-claims/`, run `npm test && npm run check` from that directory. `npm run check` runs the kit's local acceptance checks.

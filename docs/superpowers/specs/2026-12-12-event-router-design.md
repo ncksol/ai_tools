@@ -514,7 +514,8 @@ Local only, mode `0600`. **Design call** (ring buffer, its size, watermarks, ato
       "sessionsId": "<last-session-id-at-that-timestamp>",
       "sessionFlags": { "<session-id>": { "interrupted": 0, "seenAt": "2026-12-12T11:29:58.300Z" } }
     },
-    "github": { "primary": { "lastModified": "Fri, 12 Dec 2026 11:29:00 GMT", "pollIntervalSec": 60 } },
+    "github": { "primary": { "lastModified": "Fri, 12 Dec 2026 11:29:00 GMT", "pollIntervalSec": 60,
+      "threads": { "<thread-id>": "2026-12-12T11:28:40Z" } } },
     "ado": {
       "projects": { "<ado-project>": { "lastPollAt": "2026-12-12T11:29:30.000Z", "seeded": true } },
       "prs": {
@@ -545,6 +546,7 @@ Local only, mode `0600`. **Design call** (ring buffer, its size, watermarks, ato
 - **Capacity.** `pending` is capped at `limits.pendingMax`. On overflow the oldest non-`debounce` entries are dropped first and counted in `counters.pendingDropped`.
 - **`sessionFlags`**: only sessions updated in the last 7 days, at most 500 entries.
 - **`watermarks.ado.prs`**: one entry per PR currently in the author or reviewer set. An entry is removed when its PR leaves the set (completed, abandoned or the user removed), without an event.
+- **`watermarks.github.<label>.threads`**: `{ [threadId]: updated_at }` for the unread threads seen in the last fully drained scan. It replaces the whole map on each such scan and is kept unchanged on a `304`. A thread is emitted only when it is new or its `updated_at` is later than the stored value, so a notification that stays unread is not emitted again when its ring key ages out (adapter 3).
 - **`wakes.recent`**: wake timestamps from the last hour, for the rate limit.
 - **Atomic write:** serialise, write to `router-state.json.tmp-<pid>` in the same directory with mode `0600`, `fsync` the file, `rename` it over `router-state.json`. Writes are coalesced to at most one every 2 s while running. Shutdown and the flush tool use the synchronous versions (`writeFileSync`, `fsyncSync`, `renameSync`) because the grace period can be 1 s.
 - **Corrupt or unknown-version state:** rename it to `router-state.json.corrupt-<timestamp>` and start with empty state. Empty state means every adapter **seeds** on its first run (below), so a reset never floods the watcher.
@@ -782,7 +784,7 @@ export function createAdapter({ config, state, emit, log, clock, deps }) {
 
 - **Request:** `GET https://api.github.com/notifications?participating=<true|false>&per_page=50` with `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, and `If-Modified-Since: <lastModified>` once known. One loop per account.
 - **Cadence:** next poll after `max(minPollSec, X-Poll-Interval)`. A `304 Not Modified` does not count against the rate limit; just reschedule.
-- **On 200, drain every page first.** Follow the `Link: <…>; rel="next"` header until there is no next page. Only when every page has succeeded, store the first page's `Last-Modified` and emit. If any page fails, keep the old `Last-Modified`; the next poll reads everything again and dedupe drops repeats. For each notification, emit if `id + updated_at` is new.
+- **On 200, drain every page first.** Follow the `Link: <…>; rel="next"` header until there is no next page. Only when every page has succeeded, store the first page's `Last-Modified` and the drained pages' `threads` map (`{ [threadId]: updated_at }`, section 5.5), and emit. If any page fails, keep the old watermark; the next poll reads everything again. Emit a notification only if its thread is not in the stored `threads` map or its `updated_at` is later than the stored value. A watermark without `threads` (or no watermark) makes the next scan unconditional, without `If-Modified-Since`, and that scan rebuilds the map without emitting.
   - `eventKey: "github:<label>:<id>:<updated_at>"`
   - `ref: { repo: repository.full_name, type: subject.type, reason, number, threadId: id }`
   - `number` comes from the trailing segment of `subject.url` when it is an issue or PR URL.

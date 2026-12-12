@@ -14,6 +14,7 @@ If something in here saves you ten minutes, it's done its job. ✨
   - [📚 Table of contents](#-table-of-contents)
   - [🧰 What's inside today](#-whats-inside-today)
     - [Plugins](#plugins)
+    - [Extensions](#extensions)
     - [Skills](#skills)
     - [Custom agents](#custom-agents)
   - [💡 Skills vs. agents](#-skills-vs-agents)
@@ -49,6 +50,14 @@ copilot plugin marketplace add ncksol/wintermute
 copilot plugin uninstall wintermute@ai-tools
 copilot plugin install wintermute@wintermute
 ```
+
+### Extensions
+
+Session extensions run as code inside one Copilot session. They are not marketplace plugins: each one has its own install script that copies it into a single session.
+
+| Extension | What it does | Install |
+|---|---|---|
+| [`event-router`](./ghcp/extensions/event-router/README.md) | Watches Notification Center, Copilot activity, GitHub notifications, Azure DevOps PRs, an optional WorkIQ calendar delta and a local socket, and wakes one background watcher session when new work arrives. Read-only; the watcher checks each item at its source before acting. | `node ghcp/extensions/event-router/scripts/install.mjs --session <watcher id> --config <private config>`, then reload extensions in the watcher. |
 
 ### Skills
 
@@ -255,6 +264,8 @@ ai_tools/
 │   └── plugin/
 │       └── marketplace.json           ← makes this repo the `ai-tools` plugin marketplace
 └── ghcp/                              ← GitHub Copilot CLI artefacts
+    ├── extensions/
+    │   └── event-router/              ← session extension, copy-installed into one watcher session
     ├── skills/
     │   ├── strict-code-review/
     │   │   ├── SKILL.md
