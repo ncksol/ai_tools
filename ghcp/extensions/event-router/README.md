@@ -28,6 +28,8 @@ node ghcp/extensions/event-router/scripts/install.mjs --session "$WATCHER_SESSIO
 node ghcp/extensions/event-router/scripts/install.mjs --session "$WATCHER_SESSION_ID" --config "$LOCAL_ROUTER_CONFIG"
 ```
 
+The probe reads its trials from `files/event-router-probe-input.json` in the session folder and writes results to `files/event-router-probe.json`. The input must be a regular file you own with mode `0600`; a symlink or a file other users can read is ignored, and only the basic checks run. A WorkIQ feed trial runs only with `"operatorConfirmedReadOnly": true` (the JSON value `true`, not a string).
+
 Other options: `--copilot-home <dir>` (default `$COPILOT_HOME`, else `~/.copilot`) and `--replace-config`. Without `--replace-config`, an installed `files/router-config.json` is kept; with it, the old file is first copied to `router-config.json.bak-<time>`. The config is validated before anything is copied.
 
 A running watcher does not pick up a new install by itself. After each install or config change, reload extensions in the watcher with `extensions_reload({})`.
@@ -55,11 +57,12 @@ The installed copy reads `files/router-config.json` in its own session before it
 
 ### WorkIQ calendar delta
 
-The runtime probe proved one WorkIQ feed: `call_function`, with the Graph URL in its `functionUrl` argument, on `/me/calendarView/delta`. It worked for both the first call and resumed calls, from an idle session, without a permission prompt. Only that feed is supported. A feed with any other `scope` stops with `unsupported-feed`.
+The runtime probe proved one WorkIQ feed: `call_function`, with the Graph URL in its `functionUrl` argument, on `/me/calendarView/delta`. It worked for both the first call and resumed calls, from an idle session, without a permission prompt. Only that feed is supported, exactly as in the example config: `toolName` `call_function`, `deltaLinkArg` and `nextLinkArg` both `functionUrl`, `route` `/me/calendarView/delta` and empty `arguments`. Any other shape stops with `unproven-feed` before any WorkIQ call, and a feed with any other `scope` stops with `unsupported-feed`.
 
 - The window runs from the start of yesterday (UTC) to `windowDays` days after today (default 7, at most 14). On a new UTC day the feed starts a fresh window. The first round of a window only stores the delta cursor; later rounds turn each changed or removed event into a trigger.
-- The feed polls every `pollSec` seconds (180 to 300), and only while the watcher is idle.
-- A call that does not answer in 30 seconds, or a permission or consent error, stops the feed until the next reload. It never retries a call that might be waiting for approval.
+- The feed polls every `pollSec` seconds (180 to 300). Before discovery and before each page the watcher must report idle: `processing`, `hasActiveWork` and `needsCompute` all `false`. Otherwise the round waits, status shows `lastSkip` `busy` or `idle-unknown`, and the cursor does not move. A runtime that does not report `needsCompute` never runs the feed.
+- A WorkIQ call (`mcp.list`, `mcp.listTools` or `call_function`) that does not answer in 30 seconds, or reports a timeout, permission or consent error, stops the feed until the next reload. It never retries a call that might be waiting for approval. Other connection errors are retried.
+- A round with a link that leaves the route, or an item without an `id`, is retried later; the cursor does not move. `ref.itemId` is the Graph event id (up to 512 characters), so the watcher can read the event.
 - An expired delta token clears the stored cursor, and the next round starts a fresh window.
 - Inbox and Teams chat deltas are not supported, because the probe did not prove them. Silent mail and muted chats stay on the heartbeat.
 
@@ -76,8 +79,9 @@ Send one JSON object per line:
 - Required: `source` set to `"webhook"`, and an `eventKey` of 1–248 characters.
 - Optional: `summary` (shortened to 120 characters), `occurredAt` (ISO time), `ref` (up to 8 keys, each a short string or a number) and `urgent` (true or false). `urgent` works only when `schedule.urgent` allows webhook triggers.
 - Each line gets one reply line: `{"ok":true,"eventKey":"webhook:<key>"}`, `{"ok":true,"duplicate":true,"eventKey":"webhook:<key>"}` or `{"ok":false,"error":"<reason>"}`.
-- Secrets are removed before anything is stored. A key that looks like a token, or contains a UUID, long hex or control characters, is replaced by `h-<hash>`, which is the same for the same key and different for different keys. The reply always shows the key that was stored.
-- Limits: `maxLineBytes` (4096), `maxEventsPerMinute` (60), 8 connections and a 10-second idle timeout. A line that is too long closes the connection.
+- Secrets are removed before anything is stored. A key that looks like a token, or contains a UUID, long hex or control characters, is replaced by `h-<hash>`, which is the same for the same key and different for different keys. The reply always shows the key that was stored. A `ref` value whose key names a credential (for example `Authorization`, `token`, `password`, `cookie`, `apiKey`, `secret` or `credential`) is stored as `[redacted]`.
+- A one-shot client can close its write side after its line and still gets the reply, for example `printf '%s\n' '{"source":"webhook","eventKey":"test-1"}' | nc -U <socket path>`. A last line without a newline gets `{"ok":false,"error":"unterminated-line"}`.
+- Limits: `maxLineBytes` (4096), `maxEventsPerMinute` (60), 8 connections and a 10-second idle timeout. A line that is too long closes the connection. The router stops reading from a client that does not read its replies, and disconnects it past 64 KiB of unread replies.
 
 ## Wakes and status
 

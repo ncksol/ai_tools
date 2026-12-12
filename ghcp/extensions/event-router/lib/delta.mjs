@@ -1,18 +1,23 @@
 // One Graph delta round: follow @odata.nextLink (including empty pages) until a page carries only @odata.deltaLink.
-export async function deltaRound(read,args,cursor,deltaArg,nextArg,maxPages=100){
+// Every item must carry an id, and with `route` every link (the terminal one included) must stay on it, before the
+// caller commits anything; a failure leaves the stored cursor where it was.
+export async function deltaRound(read,args,cursor,deltaArg,nextArg,{maxPages=100,route=null}={}){
   let input=cursor?{...args,[deltaArg]:cursor}:{...args};
   const items=[],visited=new Set();
   for(let pages=1;;pages++){
     const r=await read(input);
     if(!Array.isArray(r?.value))throw Error('invalid-delta-page');
-    for(const item of r.value)items.push(item);
+    for(const item of r.value){if(!item||typeof item!=='object'||typeof item.id!=='string'||!item.id)throw Error('invalid-delta-item');items.push(item);}
     const n=r['@odata.nextLink'],d=r['@odata.deltaLink'];
-    if(typeof d==='string'&&d&&!n)return {items,link:d,pages};
+    if(typeof d==='string'&&d&&!n){if(route)graphRoute(d,route);return {items,link:d,pages};}
     if(typeof n!=='string'||!n||d||visited.has(n))throw Error('invalid-delta-cursor');
+    if(route)graphRoute(n,route);
     if(pages>=maxPages)throw Error('delta-page-cap');
     visited.add(n);input={...args,[nextArg]:n};
   }
 }
+// Affirmative idle before any WorkIQ dispatch: both metadata answers present and false. Missing or malformed means busy.
+export const affirmativeIdle=(p,a)=>p?.processing===false&&a?.hasActiveWork===false&&a?.needsCompute===false;
 // WorkIQ's call_function takes a Graph-relative URL. Convert returned links to that form, as the probe did,
 // and refuse any continuation that leaves the seeded route.
 export function graphRoute(link,route){

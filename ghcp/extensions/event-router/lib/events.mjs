@@ -8,7 +8,8 @@ export function normalize(x,c,at){
   const ref=Object.create(null);for(const [k,v] of Object.entries(x.ref)){
     if(x.source!=='webhook'&&!keys.has(k))continue;
     if(typeof v==='number'&&Number.isFinite(v))ref[k]=v;
-    else if(typeof v==='string')ref[k]=clean(v,128);
+    // Graph item ids often pass 128 characters; m365-delta keeps them whole so the watcher can resolve them.
+    else if(typeof v==='string')ref[k]=clean(v,x.source==='m365-delta'&&k==='itemId'?512:128);
     else if(k==='changes'&&Array.isArray(v)&&v.every(s=>['new','commit','comment','thread-status'].includes(s)))ref[k]=v;
     else throw Error('ref-shape');
   }

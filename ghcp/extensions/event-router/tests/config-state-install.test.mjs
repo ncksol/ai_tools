@@ -39,7 +39,7 @@ test('state survives failed rename and corrupt state starts empty',t=>{
   assert.ok(fs.readdirSync(d).some(x=>x.startsWith('router-state.json.corrupt-')));
 });
 test('probe installer preserves private files and recovers interrupted swaps',async t=>{
-  const install=await installer(t,['probe/extension.mjs','lib/sdk.mjs','lib/http.mjs','lib/delta.mjs','lib/guarded-sqlite.mjs']);
+  const install=await installer(t,['probe/extension.mjs','lib/sdk.mjs','lib/http.mjs','lib/delta.mjs','lib/guarded-sqlite.mjs','lib/socket.mjs','lib/poll.mjs']);
   const home=tmp(t),id=randomUUID(),owner=path.join(home,'session-state',id),opts={home,session:id,probe:true};
   assert.throws(()=>install(opts));fs.mkdirSync(path.join(owner,'files'),{recursive:true});
   const ext=path.join(owner,'extensions'),live=path.join(ext,'event-router'),config=path.join(owner,'files/router-config.json');

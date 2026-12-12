@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';import {pathToFileURL} from 'node:url';im
 import {spawn,execFileSync} from 'node:child_process';
 import {defaults} from '../lib/config.mjs';import {normalize} from '../lib/events.mjs';import {fault} from '../lib/poll.mjs';
 import {parseLine,socketPath,ownedSocket,createAdapter,webhookKey} from '../adapters/unix-socket.mjs';import {startRuntime,adapterNames} from '../lib/runtime.mjs';
-import {feedPoll} from '../adapters/workiq-delta.mjs';
+import {feedPoll,classify} from '../adapters/workiq-delta.mjs';import {bindSocket,closeSocket} from '../lib/socket.mjs';
 function dir(t){const p=fs.mkdtempSync(path.join(os.tmpdir(),'er-'));t.after(()=>fs.rmSync(p,{recursive:true,force:true}));return p;}
 test('short-path fallback, identity check, and pre-state scrub',t=>{
   const d=dir(t),id=randomUUID();assert.equal(socketPath('x'.repeat(120),id,null,d),path.join(d,'.copilot/event-router',id+'.sock'));
@@ -69,17 +69,56 @@ test('only replace a refused, owned stale socket',async t=>{
   const a=createAdapter({config:c,log(){},clock:Date.now,emit:()=>({accepted:1,duplicate:0,rejected:0}),deps:{files:d,home:d,sessionId:randomUUID(),checkpoint:async()=>{}}});
   await a.start();t.after(()=>a.stop());assert.ok(a.status().listening);a.stop();assert.equal(fs.existsSync(p),false);
 });
+test('ref values under credential-like keys are withheld whole, whatever their shape',()=>{
+  const keys=['Authorization','authorisation','token','X-Api-Key','apiKey','api_key','api-key','password','secret','cookie','credential','bearer','pwd','auth','privateKey'];
+  const ref=k=>parseLine(JSON.stringify({source:'webhook',eventKey:'k',summary:'s',ref:{[k]:'Basic dTpw'}}),defaults,0).ref[k];
+  for(const k of keys)assert.equal(ref(k),'[redacted]',k);
+  assert.equal(parseLine(JSON.stringify({source:'webhook',eventKey:'k',ref:{pin:1,token:1234}}),defaults,0).ref.token,'[redacted]');
+  assert.equal(ref('job'),'Basic dTpw');assert.equal(ref('author'),'Basic dTpw');
+});
+function socketAdapter(t,{checkpoint=async()=>{},per=60}={}){
+  const d=dir(t),c=structuredClone(defaults);c.adapters.socket.path=path.join(d,'s');c.adapters.socket.maxEventsPerMinute=per;
+  const a=createAdapter({config:c,log(){},clock:Date.now,emit:()=>({accepted:1,duplicate:0,rejected:0}),deps:{files:d,home:d,sessionId:randomUUID(),checkpoint}});
+  t.after(()=>a.stop());return {a,p:c.adapters.socket.path};
+}
+test('a one-shot client that half-closes still gets its reply after a slow checkpoint',async t=>{
+  const {a,p}=socketAdapter(t,{checkpoint:()=>new Promise(ok=>setTimeout(ok,100))});await a.start();
+  const ask=async text=>{const c=net.connect(p);await once(c,'connect');let b='';c.on('data',x=>b+=x);const end=once(c,'end');c.end(text);await end;return b;};
+  assert.deepEqual(JSON.parse(await ask(JSON.stringify({source:'webhook',eventKey:'one'})+'\n')),{ok:true,eventKey:'webhook:one'});
+  assert.deepEqual(JSON.parse(await ask(JSON.stringify({source:'webhook',eventKey:'two'}))),{ok:false,error:'unterminated-line'});
+  const both=(await ask(JSON.stringify({source:'webhook',eventKey:'three'})+'\n{}')).trimEnd().split('\n').map(JSON.parse);
+  assert.deepEqual(both,[{ok:true,eventKey:'webhook:three'},{ok:false,error:'unterminated-line'}]);assert.equal(a.status().emitted,2);
+});
+test('a writer that does not read stalls its own input instead of growing the reply queue',async t=>{
+  const {a,p}=socketAdapter(t,{per:1});await a.start();const n=20000;
+  const c=net.connect(p);t.after(()=>c.destroy());await once(c,'connect');c.write('{}\n'.repeat(n));
+  await new Promise(ok=>setTimeout(ok,300));const stalled=a.status().rejected;assert.ok(stalled>0&&stalled<n/2,`processed ${stalled}`);
+  let lines=0;await new Promise(ok=>c.on('data',b=>{for(const x of b)if(x===10)lines++;if(lines===n)ok();}));
+  assert.equal(a.status().rejected,n);
+});
+test('the shared bind refuses an open fallback folder and a path outside files',async t=>{
+  const d=fs.realpathSync(fs.mkdtempSync('/tmp/er-')),files=path.join(d,'files'),id=randomUUID();t.after(()=>fs.rmSync(d,{recursive:true,force:true}));fs.mkdirSync(files,{mode:0o700});
+  const fallback=path.join(d,'.copilot/event-router');fs.mkdirSync(fallback,{recursive:true});fs.chmodSync(fallback,0o755);
+  await assert.rejects(bindSocket({path:path.join(fallback,id+'.sock'),files,home:d}),e=>e.tag==='unsafe-socket-parent');
+  fs.chmodSync(fallback,0o700);const ok=await bindSocket({path:path.join(fallback,id+'.sock'),files,home:d});
+  assert.equal(fs.statSync(path.join(fallback,id+'.sock')).mode&0o777,0o600);assert.equal(closeSocket(ok.server,path.join(fallback,id+'.sock'),ok.identity),null);
+  await assert.rejects(bindSocket({path:path.join(d,'out.sock'),files,home:d,custom:path.join(d,'out.sock')}),e=>e.tag==='socket-outside-files');
+  const p=path.join(files,'s'),b=await bindSocket({path:p,files,home:d});fs.unlinkSync(p);fs.writeFileSync(p,'not ours');
+  assert.equal(closeSocket(b.server,p,b.identity),'socket-path-occupied');assert.equal(fs.readFileSync(p,'utf8'),'not ours');
+});
 
 // WorkIQ calendar feed, shaped on the Probe P5 contract: call_function with a Graph-relative functionUrl.
 const wFeed={name:'calendar',toolName:'call_function',scope:'calendar',route:'/me/calendarView/delta',arguments:{},deltaLinkArg:'functionUrl',nextLinkArg:'functionUrl'};
 const G='https://graph.microsoft.com/v1.0/me/calendarView/delta',page=x=>({content:[{type:'text',text:JSON.stringify(x)}]});
 const today={day:'2026-12-14',windowDays:7},cursor=link=>({watermarks:{workiqDelta:{calendar:{deltaLink:link,...today}}}});
-function calendar({replies=[],state={watermarks:{}},now=Date.parse('2026-12-14T10:00:00Z'),deps={},feed=wFeed,tools=['call_function'],status='connected'}={}){
-  const calls=[],events=[],s={};
-  const mcp={list:async()=>({servers:[{name:'workiq',status}]}),listTools:async()=>({tools:tools.map(name=>({name}))}),
-    callTool:async o=>{calls.push(o);const r=replies.shift();if(r instanceof Error)throw r;return typeof r==='function'?r(o):r;}};
-  const run=feedPoll({config:{adapters:{workiqDelta:{serverName:'workiq',pollSec:240,feeds:[feed]}}},state,clock:()=>now,deps:{mcp,...deps}},feed);
-  return {calls,events,state,s,go:()=>run((xs,advance)=>{events.push(...xs);advance(state.watermarks);},s),urls:()=>calls.map(c=>c.arguments.functionUrl)};
+const idleMeta={isProcessing:async()=>({processing:false}),activity:async()=>({abortable:false,hasActiveWork:false,needsCompute:false})};
+function calendar({replies=[],state={watermarks:{}},now=Date.parse('2026-12-14T10:00:00Z'),deps={},feed=wFeed,tools=['call_function'],status='connected',mcp:over={}}={}){
+  const calls=[],events=[],s={},ops=[];
+  const mcp={list:async()=>{ops.push('list');return {servers:[{name:'workiq',status}]};},
+    listTools:async()=>{ops.push('listTools');return {tools:tools.map(name=>({name}))};},
+    callTool:async o=>{ops.push('callTool');calls.push(o);const r=replies.shift();if(r instanceof Error)throw r;return typeof r==='function'?r(o):r;},...over};
+  const run=feedPoll({config:{adapters:{workiqDelta:{serverName:'workiq',pollSec:240,feeds:[feed]}}},state,clock:()=>now,deps:{mcp,metadata:idleMeta,...deps}},feed);
+  return {calls,events,state,s,ops,go:()=>run((xs,advance)=>{events.push(...xs);advance(state.watermarks);},s),urls:()=>calls.map(c=>c.arguments.functionUrl)};
 }
 test('WorkIQ calendar seeds a rolling window, then resumes with relative links through empty pages',async()=>{
   const f=calendar({replies:[page({value:[{id:'a',changeKey:'x'}],'@odata.deltaLink':G+'?$deltatoken=d1'}),
@@ -132,17 +171,65 @@ test('WorkIQ calendar admits only a connected server with the proven tool, and w
   await assert.rejects(calendar({tools:['other']}).go(),e=>e.tag==='unproven-tool'&&e.permanent);
   await assert.rejects(calendar({status:'failed'}).go(),e=>e.tag==='mcp-server-unavailable'&&!e.permanent);
   await assert.rejects(calendar({feed:{...wFeed,scope:'mail-folder'}}).go(),e=>e.tag==='unsupported-feed'&&e.permanent);
-  await assert.rejects(calendar({feed:{...wFeed,nextLinkArg:'other'}}).go(),e=>e.tag==='calendar-arguments'&&e.permanent);
+  await assert.rejects(calendar({feed:{...wFeed,nextLinkArg:'other'}}).go(),e=>e.tag==='unproven-feed'&&e.permanent);
   await assert.rejects(calendar({feed:{...wFeed,windowDays:30}}).go(),e=>e.tag==='calendar-arguments'&&e.permanent);
   await assert.rejects(calendar({feed:{...wFeed,name:'Calendar'}}).go(),e=>e.tag==='invalid-feed'&&e.permanent);
   const busy=calendar({deps:{metadata:{isProcessing:async()=>({processing:true}),activity:async()=>({})}}});
   assert.equal(await busy.go(),30000);assert.equal(busy.calls.length,0);assert.equal(busy.s.lastSkip,'busy');
 });
-test('WorkIQ calendar hashes long Outlook ids instead of truncating or rejecting them',async()=>{
-  const long='AAMk'+'x'.repeat(156),f=calendar({state:cursor(G+'?$deltatoken=d1'),
-    replies:[page({value:[{id:long,lastModifiedDateTime:'2026-12-14T09:00:00Z'}],'@odata.deltaLink':G+'?$deltatoken=d2'})]});
-  await f.go();const [e]=f.events;assert.match(e.eventKey,/^m365-delta:calendar:h-[\da-f]{32}:2026-12-14T09:00:00Z$/);
-  assert.equal(e.ref.itemId,e.eventKey.split(':')[2]);assert.equal(normalize(e,defaults,0).ref.itemId,e.ref.itemId);
+test('WorkIQ calendar hashes long Outlook ids in keys but keeps a resolvable ref.itemId',async()=>{
+  const long='AAMk'+'x'.repeat(150)+'A-_=',odd='AAMk x',huge='AAMk'+'y'.repeat(600),f=calendar({state:cursor(G+'?$deltatoken=d1'),
+    replies:[page({value:[{id:long,lastModifiedDateTime:'2026-12-14T09:00:00Z'},{id:odd,changeKey:'1'},{id:huge,changeKey:'2'}],'@odata.deltaLink':G+'?$deltatoken=d2'})]});
+  await f.go();const [e,o,h]=f.events;assert.match(e.eventKey,/^m365-delta:calendar:h-[\da-f]{32}:2026-12-14T09:00:00Z$/);
+  assert.equal(e.ref.itemId,long);assert.equal(normalize(e,defaults,0).ref.itemId,long);
+  for(const x of [o,h]){assert.match(x.ref.itemId,/^h-[\da-f]{32}$/);assert.equal(x.ref.itemId,x.eventKey.split(':')[2]);}
+  assert.equal(normalize({source:'webhook',kind:'trigger',eventKey:'webhook:x',occurredAt:e.occurredAt,ref:{itemId:long}},defaults,0).ref.itemId.length,128);
+});
+test('WorkIQ admits only the exact P5 feed shape, before any MCP or metadata call',async()=>{
+  let meta=0;const metadata={isProcessing:async()=>{meta++;return {processing:false};},activity:async()=>{meta++;return {hasActiveWork:false,needsCompute:false};}};
+  for(const bad of [{toolName:'get_events'},{deltaLinkArg:'url'},{nextLinkArg:'url'},{route:'/me/messages/delta'},{route:'/me/calendarView/delta/'},
+    {route:null},{arguments:{top:5}},{arguments:{functionUrl:'/me/events'}},{arguments:null},{arguments:[]}]){
+    const f=calendar({feed:{...wFeed,...bad},deps:{metadata}});
+    await assert.rejects(f.go(),e=>e.tag==='unproven-feed'&&e.permanent===true,JSON.stringify(bad));assert.deepEqual(f.ops,[]);
+  }
+  assert.equal(meta,0);
+});
+test('WorkIQ: one timeout and permission rule for list, listTools and callTool',async()=>{
+  const perm=e=>e.tag==='needs-permission'&&e.permanent===true,never=()=>new Promise(()=>{});
+  const timers={setTimeout:(fn,ms)=>setTimeout(fn,ms===30000?1:ms),clearTimeout};
+  await assert.rejects(calendar({mcp:{listTools:async()=>{throw Error('Tool access requires user consent');}}}).go(),perm);
+  await assert.rejects(calendar({mcp:{listTools:never},deps:{timers}}).go(),perm);
+  await assert.rejects(calendar({mcp:{list:never},deps:{timers}}).go(),perm);
+  await assert.rejects(calendar({mcp:{list:async()=>{throw Object.assign(Error('MCP error'),{code:-32001});}}}).go(),perm);
+  await assert.rejects(calendar({replies:[new Error('MCP error -32001: Request timed out')]}).go(),perm);
+  await assert.rejects(calendar({replies:[{isError:true,content:[{type:'text',text:'The operation timed out'}]}]}).go(),perm);
+  await assert.rejects(calendar({mcp:{list:async()=>{throw Error('read ECONNRESET');}}}).go(),e=>e.tag==='mcp-discovery-failed'&&!e.permanent);
+  await assert.rejects(calendar({mcp:{listTools:async()=>{throw Error('socket hang up');}}}).go(),e=>e.tag==='mcp-discovery-failed'&&!e.permanent);
+  for(const op of ['list','listTools','callTool'])for(const e of [Object.assign(Error('x'),{code:'ETIMEDOUT'}),Error('Request timed out'),Error('approval required')])
+    assert.ok(perm(classify(e,op)),op+': '+e.message);
+  assert.equal(classify(Error('410 Gone: resyncRequired'),'callTool').tag,'delta-expired');assert.equal(classify(Error('read ECONNRESET'),'callTool').tag,'mcp-call-failed');
+});
+test('WorkIQ requires affirmative idle before discovery and before every page; busy mid-round keeps the cursor',async()=>{
+  for(const activity of [async()=>({hasActiveWork:false}),async()=>({hasActiveWork:false,needsCompute:'no'}),async()=>{throw Error('rpc');}]){
+    const f=calendar({deps:{metadata:{...idleMeta,activity}}});assert.equal(await f.go(),30000);assert.deepEqual(f.ops,[]);assert.equal(f.s.lastSkip,'idle-unknown');
+  }
+  await assert.rejects(calendar({deps:{metadata:{isProcessing:idleMeta.isProcessing}}}).go(),e=>e.tag==='metadata-unavailable'&&e.permanent);
+  let n=0;const metadata={...idleMeta,isProcessing:async()=>({processing:++n>2})},state=cursor(G+'?$deltatoken=d1');
+  const p1=page({value:[{id:'a',changeKey:'1'}],'@odata.nextLink':G+'?$skiptoken=p2'});
+  const f=calendar({state,deps:{metadata},replies:[p1,p1,page({value:[],'@odata.deltaLink':G+'?$deltatoken=d2'})]});
+  assert.equal(await f.go(),30000);assert.equal(f.s.lastSkip,'busy');assert.deepEqual(f.ops,['list','listTools','callTool']);
+  assert.equal(f.events.length,0);assert.equal(state.watermarks.workiqDelta.calendar.deltaLink,G+'?$deltatoken=d1');
+  n=-10;await f.go();assert.equal(f.s.lastSkip,null);assert.equal(f.urls()[1],'/me/calendarView/delta?$deltatoken=d1');
+  assert.equal(f.events.length,1);assert.equal(state.watermarks.workiqDelta.calendar.deltaLink,G+'?$deltatoken=d2');
+});
+test('WorkIQ keeps its cursor on an off-route terminal deltaLink or an item without an id',async()=>{
+  const state=cursor(G+'?$deltatoken=d1');
+  const f=calendar({state,replies:[page({value:[{id:'a',changeKey:'1'}],'@odata.deltaLink':'https://graph.microsoft.com/v1.0/me/messages/delta?$deltatoken=m'}),
+    page({value:[{id:'a',changeKey:'1'},{changeKey:'2'}],'@odata.deltaLink':G+'?$deltatoken=d2'}),page({value:[{id:''}],'@odata.deltaLink':G+'?$deltatoken=d3'})]});
+  await assert.rejects(f.go(),e=>e.tag==='unverified-delta-cursor'&&!e.permanent);
+  await assert.rejects(f.go(),e=>e.tag==='invalid-delta-item'&&!e.permanent);
+  await assert.rejects(f.go(),e=>e.tag==='invalid-delta-item'&&!e.permanent);
+  assert.equal(f.events.length,0);assert.equal(state.watermarks.workiqDelta.calendar.deltaLink,G+'?$deltatoken=d1');
 });
 
 test('extension registry wires all six adapters; runtime starts enabled ones and reports the rest',async t=>{
@@ -188,7 +275,7 @@ const sdkStub=`import {EventEmitter} from 'node:events';
 export async function joinSession(o){
   const ev=new EventEmitter(),link='https://graph.microsoft.com/v1.0/me/calendarView/delta?$deltatoken=seed';
   const session={sessionId:process.env.ER_SESSION,workspacePath:process.env.ER_OWNER,on(t,f){ev.on(t,f);return()=>ev.off(t,f);},
-    rpc:{metadata:{isProcessing:async()=>({processing:false}),activity:async()=>({hasActiveWork:false})},
+    rpc:{metadata:{isProcessing:async()=>({processing:false}),activity:async()=>({abortable:false,hasActiveWork:false,needsCompute:false})},
       mcp:{list:async()=>({servers:[{name:'workiq',status:'connected'}]}),listTools:async()=>({tools:[{name:'call_function'}]}),
         callTool:async a=>{globalThis.__er.calls.push(a.arguments.functionUrl);return {content:[{type:'text',text:JSON.stringify({value:[],'@odata.deltaLink':link})}]};}}},
     send:async()=>{},log:async()=>{}};
@@ -247,7 +334,7 @@ test('installed package: real installer, SDK fallback, every adapter wired, sock
   const probe=install({home:root,session:id2,probe:true});assert.equal(probe.manifest.build,'probe');
   const live=path.join(owner2,'extensions/event-router');
   assert.deepEqual(fs.readdirSync(live,{recursive:true}).filter(f=>f.endsWith('.mjs')).sort(),
-    ['extension.mjs','lib/delta.mjs','lib/guarded-sqlite.mjs','lib/http.mjs','lib/sdk.mjs']);
+    ['extension.mjs','lib/delta.mjs','lib/guarded-sqlite.mjs','lib/http.mjs','lib/poll.mjs','lib/sdk.mjs','lib/socket.mjs']);
   assert.equal(JSON.parse(fs.readFileSync(path.join(live,'install-manifest.json'),'utf8')).build,'probe');
-  for(const f of ['extension.mjs','lib/delta.mjs','lib/sdk.mjs'])execFileSync(process.execPath,['--check',path.join(live,f)]);
+  for(const f of ['extension.mjs','lib/delta.mjs','lib/sdk.mjs','lib/socket.mjs'])execFileSync(process.execPath,['--check',path.join(live,f)]);
 });
