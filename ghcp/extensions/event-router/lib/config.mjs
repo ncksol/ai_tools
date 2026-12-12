@@ -9,6 +9,7 @@ const text=v=>typeof v==='string'&&v.length>0;
 const bool=v=>typeof v==='boolean',int=(x,a,b)=>Number.isInteger(x)&&x>=a&&x<=b;
 const ids=v=>Array.isArray(v)&&v.every(s=>typeof s==='string'&&uuid.test(s));
 const names=v=>Array.isArray(v)&&v.every(text);
+const feedKeys=['name','toolName','scope','route','arguments','deltaLinkArg','nextLinkArg','windowDays'];
 const abs=v=>{expect(text(v),'path');const s=v==='~'?os.homedir():v.startsWith('~/')?path.join(os.homedir(),v.slice(2)):v;expect(path.isAbsolute(s),'absolute-path');return s;};
 export const defaults={schemaVersion:1,enabled:true,dryRun:true,watcherSessionId:null,excludedSessionIds:[],
   delivery:{source:'system',userAcceptedDefaultSource:false},schedule:{timezone:null,workingDays:[1,2,3,4,5],start:'08:30',end:'18:30',offHours:'queue',urgent:[]},
@@ -16,7 +17,7 @@ export const defaults={schemaVersion:1,enabled:true,dryRun:true,watcherSessionId
   adapters:{usernoted:{enabled:true,dbPath:'~/Library/Group Containers/group.com.apple.usernoted/db2/db',
     bundleIds:{'com.microsoft.outlook':'outlook','com.microsoft.teams2':'teams'},safetyPollSec:60},
     copilotDataDb:{enabled:true,dbPath:'~/.copilot/data.db',activityTypes:['agent_asking','agent_error','agent_plan_ready','pr_changes_requested','pr_comment_added','pr_ready_to_merge','pr_merged'],emitInterrupted:true,safetyPollSec:30},
-    github:{enabled:true,accounts:[{label:'primary',tokenEnv:'GH_TOKEN',ghUser:null}],minPollSec:60,participating:true},
+    github:{enabled:true,accounts:[{label:'primary',tokenEnv:null,ghUser:null}],minPollSec:60,participating:true},
     ado:{enabled:false,organization:null,tenantId:null,projects:[],pollSec:60,maxPrsPerProject:50,selfHealMsalCache:true},
     workiqDelta:{enabled:false,serverName:null,feeds:[],pollSec:240},socket:{enabled:true,path:null,maxLineBytes:4096,maxEventsPerMinute:60}}};
 export function installedPaths(url){const owner=path.resolve(path.dirname(fileURLToPath(url)),'../..');return {owner,files:path.join(owner,'files'),id:path.basename(owner)};}
@@ -57,8 +58,11 @@ export function validate(input,id){
           expect(x.ghUser==null||(text(x.ghUser)&&/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(x.ghUser)),'ghUser');}}
       if(k==='ado')expect(text(a.organization)&&/^[\w-]+$/.test(a.organization)&&uuid.test(a.tenantId)&&names(a.projects)&&a.projects.length&&
         a.projects.every(x=>!/[\/\\?#]/.test(x)&&!['.','..'].includes(x))&&int(a.pollSec,1,86400)&&int(a.maxPrsPerProject,1,1000)&&bool(a.selfHealMsalCache),'ado-config');
+      // Only the calendar feed shape that Probe P5 proved (call_function on /me/calendarView/delta, paged through functionUrl) is accepted.
       if(k==='workiqDelta')expect(text(a.serverName)&&int(a.pollSec,180,300)&&Array.isArray(a.feeds)&&a.feeds.length&&a.feeds.every(f=>obj(f)&&
-        [f.name,f.toolName,f.deltaLinkArg,f.nextLinkArg].every(text)&&obj(f.arguments))&&new Set(a.feeds.map(f=>f.name)).size===a.feeds.length,'delta-config');
+        Object.keys(f).every(x=>feedKeys.includes(x))&&typeof f.name==='string'&&/^[a-z][a-z0-9-]{0,31}$/.test(f.name)&&!Object.hasOwn(Object.prototype,f.name)&&
+        f.toolName==='call_function'&&f.scope==='calendar'&&f.route==='/me/calendarView/delta'&&f.deltaLinkArg==='functionUrl'&&f.nextLinkArg==='functionUrl'&&
+        obj(f.arguments)&&!Object.keys(f.arguments).length&&(f.windowDays===undefined||int(f.windowDays,1,14)))&&new Set(a.feeds.map(f=>f.name)).size===a.feeds.length,'delta-config');
       if(k==='socket'){if(a.path!==null){a.path=abs(a.path);expect(Buffer.byteLength(a.path)<=103,'socket-path');}
         expect(int(a.maxLineBytes,1,65536)&&int(a.maxEventsPerMinute,1,6000),'socket-limits');}
     }catch(e){errors[k]=e.message;c.adapters[k]={...structuredClone(d),enabled:false};}

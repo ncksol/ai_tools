@@ -29,9 +29,12 @@ export function install({home=process.env.COPILOT_HOME??path.join(os.homedir(),'
   const {version}=JSON.parse(fs.readFileSync(path.join(src,'package.json'))),sourceCommit=git(['rev-parse','HEAD']),st=git(['status','--porcelain']);
   const manifest={name:'event-router',version,build:probe?'probe':'router',sourceCommit,sourceDirty:st===null?null:!!st,installedAt:new Date().toISOString(),files:{}};
   for(const f of files)manifest.files[f.replace(/^probe\//,'')]=digest(path.join(src,f));
-  let data=null;if(['copy','replace'].includes(action)){data=fs.readFileSync(config);let v;
-    try{v=validate(JSON.parse(data.toString('utf8')),session);}catch{throw Error('invalid-config:invalid-json');}if(v.reason)throw Error('invalid-config:'+v.reason);}
-  const report={target:live,manifest,config:action,reload:'Use the session reload action verified by P1.',...(restored?{restored}:{})};if(dryRun)return report;
+  let data=null,validation;if(['copy','replace'].includes(action)){data=fs.readFileSync(config);let v;
+    try{v=validate(JSON.parse(data.toString('utf8')),session);}catch{throw Error('invalid-config:invalid-json');}if(v.reason)throw Error('invalid-config:'+v.reason);
+    // The router would refuse these adapters at load, so a config with any adapter error is never installed.
+    if(Object.keys(v.errors).length)throw Error('invalid-config:adapters:'+Object.entries(v.errors).map(([k,e])=>k+'='+e).join(','));
+    validation={errors:v.errors,warnings:v.warnings};}
+  const report={target:live,manifest,config:action,...(validation?{validation}:{}),reload:'Use the session reload action verified by P1.',...(restored?{restored}:{})};if(dryRun)return report;
   for(const n of fs.readdirSync(ext).filter(n=>/^\.event-router\.(backup|staging)-\d+$/.test(n))){
     const p=path.join(ext,n);if(!fs.lstatSync(p).isDirectory())throw Error('unsafe-leftover');fs.rmSync(p,{recursive:true});}
   const stage=path.join(ext,'.event-router.staging-'+process.pid),backup=path.join(ext,'.event-router.backup-'+process.pid),next=cfg+'.new-'+process.pid;
