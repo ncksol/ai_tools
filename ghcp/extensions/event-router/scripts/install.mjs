@@ -1,0 +1,50 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {parseArgs} from 'node:util';
+import {uuid} from '../lib/config.mjs';
+const src=fileURLToPath(new URL('../',import.meta.url)),digest=f=>createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+function list(d){return fs.readdirSync(path.join(src,d),{withFileTypes:true}).flatMap(e=>{
+  if(e.isSymbolicLink())throw Error('symlink-source');const n=path.join(d,e.name);return e.isDirectory()?list(n):[n];});}
+const git=args=>{try{return execFileSync('git',args,{cwd:src,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();}catch(e){if(e.code==='ENOENT'||e.status===128)return null;throw e;}};
+export function install({home=process.env.COPILOT_HOME??path.join(os.homedir(),'.copilot'),session,probe=false,dryRun=false,config,replaceConfig=false},hooks={}){
+  if(!uuid.test(session))throw Error('invalid-session');
+  const owner=path.join(home,'session-state',session);if(!fs.lstatSync(owner).isDirectory())throw Error('missing-session');
+  const ext=path.join(owner,'extensions'),live=path.join(ext,'event-router'),dir=path.join(owner,'files'),cfg=path.join(dir,'router-config.json');
+  for(const p of [owner,ext,dir,live]){const s=fs.lstatSync(p,{throwIfNoEntry:false});if(s&&(!s.isDirectory()||s.uid!==process.getuid()||(s.mode&0o022)))throw Error('unsafe-directory');}
+  const files=probe?['probe/extension.mjs','lib/sdk.mjs','lib/http.mjs','lib/delta.mjs','lib/guarded-sqlite.mjs']:['extension.mjs',...list('lib'),...list('adapters')];
+  const {version}=JSON.parse(fs.readFileSync(path.join(src,'package.json'))),sourceCommit=git(['rev-parse','HEAD']),st=git(['status','--porcelain']);
+  const manifest={name:'event-router',version,build:probe?'probe':'router',sourceCommit,sourceDirty:st===null?null:!!st,installedAt:new Date().toISOString(),files:{}};
+  for(const f of files)manifest.files[f.replace(/^probe\//,'')]=digest(path.join(src,f));
+  const existing=fs.lstatSync(cfg,{throwIfNoEntry:false});if(existing&&(!existing.isFile()||existing.uid!==process.getuid()||(existing.mode&0o077)))throw Error('unsafe-config');
+  const action=config?existing?(replaceConfig?'replace':'keep'):'copy':existing?'keep':'unconfigured';
+  if(replaceConfig&&!config)throw Error('missing-config-input');
+  const report={target:live,manifest,config:action,reload:'Use the session reload action verified by P1.'};if(dryRun)return report;
+  fs.mkdirSync(ext,{recursive:true,mode:0o700});
+  const old=fs.readdirSync(ext).filter(n=>/^\.event-router\.backup-\d+$/.test(n));
+  if(!fs.existsSync(live)&&old.length>1)throw Error('multiple-backups-operator-selection-required');
+  if(!fs.existsSync(live)&&old.length===1){fs.renameSync(path.join(ext,old[0]),live);report.restored=true;}
+  for(const n of fs.readdirSync(ext).filter(n=>/^\.event-router\.(backup|staging)-\d+$/.test(n))){
+    const p=path.join(ext,n);if(!fs.lstatSync(p).isDirectory())throw Error('unsafe-leftover');fs.rmSync(p,{recursive:true});}
+  const stage=path.join(ext,'.event-router.staging-'+process.pid),backup=path.join(ext,'.event-router.backup-'+process.pid);
+  fs.mkdirSync(stage,{mode:0o700});let moved=false;
+  try{for(const f of files){const n=f.replace(/^probe\//,''),dest=path.join(stage,n);
+      fs.mkdirSync(path.dirname(dest),{recursive:true,mode:0o700});fs.copyFileSync(path.join(src,f),dest);
+      if(digest(dest)!==manifest.files[n])throw Error('copy-checksum');}
+    fs.writeFileSync(path.join(stage,'install-manifest.json'),JSON.stringify(manifest),{mode:0o600});
+    if(fs.existsSync(live)){fs.renameSync(live,backup);moved=true;}
+    try{hooks.beforeSwap?.();fs.renameSync(stage,live);}catch(e){if(moved)fs.renameSync(backup,live);throw e;}
+    if(moved)fs.rmSync(backup,{recursive:true});
+  }finally{if(fs.existsSync(stage))fs.rmSync(stage,{recursive:true});}
+  if(['copy','replace'].includes(action)){fs.mkdirSync(dir,{recursive:true,mode:0o700});const data=fs.readFileSync(config);
+    if(action==='replace')fs.copyFileSync(cfg,cfg+'.bak-'+Date.now(),fs.constants.COPYFILE_EXCL);
+    const p=cfg+'.new-'+process.pid;fs.writeFileSync(p,data,{mode:0o600,flag:'wx'});fs.renameSync(p,cfg);}
+  return report;
+}
+if(process.argv[1]&&pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url){
+  const {values:v}=parseArgs({options:{session:{type:'string'},config:{type:'string'},'copilot-home':{type:'string'},'replace-config':{type:'boolean'},'dry-run':{type:'boolean'},probe:{type:'boolean'}}});
+  console.log(JSON.stringify(install({session:v.session,home:v['copilot-home'],probe:v.probe,config:v.config,replaceConfig:v['replace-config'],dryRun:v['dry-run']}),null,2));
+}
