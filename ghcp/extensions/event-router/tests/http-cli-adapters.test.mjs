@@ -20,7 +20,7 @@ function fixture() {
   const config = structuredClone(defaults), state = emptyState(config.limits.dedupeCapacity), logs = [];
   Object.assign(config.adapters.ado,{organization:'example',tenantId:randomUUID(),projects:[project]});
   const clock = () => now, log = (...args) => logs.push(args);
-  const {emit} = createRouter({config,id:randomUUID(),clock,log,store:{state,dirty() {}},
+  const {emit} = createRouter({config,id:randomUUID(),clock,log,store:{state,dirty() {},sync() {}},
     timers:{setTimeout() {},clearTimeout() {}}});
   const unexpected = () => assert.fail('Unexpected external call');
   const ctx = {config,state,clock,log,emit,deps:{fetch:unexpected,exec:unexpected,heal:unexpected,env:{}}};
