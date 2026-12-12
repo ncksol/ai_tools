@@ -25,7 +25,7 @@ export function install({home=process.env.COPILOT_HOME??path.join(os.homedir(),'
     if(!fs.existsSync(live)&&old.length===1){const b=path.join(ext,old[0]);if(!safe(fs.lstatSync(b)))throw Error('unsafe-backup');fs.renameSync(b,live);restored=true;}}
   const existing=fs.lstatSync(cfg,{throwIfNoEntry:false});if(existing&&(!existing.isFile()||existing.uid!==process.getuid()||(existing.mode&0o077)))throw Error('unsafe-config');
   const action=config?existing?(replaceConfig?'replace':'keep'):'copy':existing?'keep':'unconfigured';
-  const files=probe?['probe/extension.mjs','lib/sdk.mjs','lib/http.mjs','lib/delta.mjs','lib/guarded-sqlite.mjs']:['extension.mjs',...list('lib'),...list('adapters')];
+  const files=probe?['probe/extension.mjs','lib/sdk.mjs','lib/http.mjs','lib/delta.mjs','lib/guarded-sqlite.mjs','lib/socket.mjs','lib/poll.mjs']:['extension.mjs',...list('lib'),...list('adapters')];
   const {version}=JSON.parse(fs.readFileSync(path.join(src,'package.json'))),sourceCommit=git(['rev-parse','HEAD']),st=git(['status','--porcelain']);
   const manifest={name:'event-router',version,build:probe?'probe':'router',sourceCommit,sourceDirty:st===null?null:!!st,installedAt:new Date().toISOString(),files:{}};
   for(const f of files)manifest.files[f.replace(/^probe\//,'')]=digest(path.join(src,f));

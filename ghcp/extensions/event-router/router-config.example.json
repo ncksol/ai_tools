@@ -66,13 +66,8 @@
       "accounts": [
         {
           "label": "primary",
-          "tokenEnv": "GH_TOKEN",
-          "ghUser": null
-        },
-        {
-          "label": "secondary",
           "tokenEnv": null,
-          "ghUser": "<secondary-login>"
+          "ghUser": null
         }
       ],
       "minPollSec": 60,
@@ -88,6 +83,23 @@
       "pollSec": 60,
       "maxPrsPerProject": 50,
       "selfHealMsalCache": true
+    },
+    "workiqDelta": {
+      "enabled": false,
+      "serverName": "workiq",
+      "feeds": [
+        {
+          "name": "calendar",
+          "toolName": "call_function",
+          "scope": "calendar",
+          "route": "/me/calendarView/delta",
+          "arguments": {},
+          "deltaLinkArg": "functionUrl",
+          "nextLinkArg": "functionUrl",
+          "windowDays": 7
+        }
+      ],
+      "pollSec": 240
     },
     "socket": {
       "enabled": true,
