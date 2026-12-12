@@ -64,16 +64,19 @@ export function accountPoll({config,state,deps,clock},account) {
 
   async function scan(commit,stats) {
     const old = state.watermarks.github?.[account.label];
+    const previousThreads = old?.threads;
+    // A legacy cursor needs one unconditioned scan to rebuild the baseline.
+    const validator = previousThreads ? old.lastModified : null;
     const first = new URL('https://api.github.com/notifications');
     first.search = new URLSearchParams({participating:String(settings.participating),per_page:'50'}).toString();
-    const seenPages = new Set(), events = [];
+    const seenPages = new Set(), threads = {}, events = new Map();
     let lastModified = null, mayRefresh = true;
     const savedInterval = Number.isFinite(old?.pollIntervalSec) ? old.pollIntervalSec : settings.minPollSec;
     let interval = Math.max(settings.minPollSec,serverInterval ?? savedInterval);
     async function request(url) {
       const headers = {
         Authorization:`Bearer ${token}`,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',
-        ...(url === first && old?.lastModified ? {'If-Modified-Since':old.lastModified} : {})
+        ...(url === first && validator ? {'If-Modified-Since':validator} : {})
       };
       let response;
       try { response = await deps.fetch(url,{method:'GET',headers}); }
@@ -100,7 +103,7 @@ export function accountPoll({config,state,deps,clock},account) {
         const header = Number(response.headers.get('x-poll-interval'));
         if (Number.isFinite(header) && header > 0) interval = serverInterval = Math.max(settings.minPollSec,header);
         if (response.status === 304) {
-          if (!old) throw fault('unexpected-304');
+          if (!validator) throw fault('unexpected-304');
           commit([],w => { w.github[account.label] = {...old,pollIntervalSec:interval}; });
           return delayFor(interval);
         }
@@ -121,13 +124,23 @@ export function accountPoll({config,state,deps,clock},account) {
       try { items = await response.json(); }
       catch { throw fault('notifications-json'); }
       if (!Array.isArray(items)) throw fault('notifications-shape');
-      if (old) for (const item of items) events.push(event(item,account.label,config.includeTitles));
+      for (const item of items) {
+        const notification = event(item,account.label,config.includeTitles);
+        const {ref:{threadId},occurredAt} = notification, updated = Date.parse(occurredAt);
+        if (Object.hasOwn(threads,threadId) && updated <= Date.parse(threads[threadId])) continue;
+        threads[threadId] = occurredAt;
+        if (previousThreads && (!Object.hasOwn(previousThreads,threadId) || updated > Date.parse(previousThreads[threadId]))) {
+          events.set(threadId,notification);
+        }
+      }
       url = nextPage(url,response.headers.get('link'));
       if (url?.origin === first.origin && url.pathname === first.pathname) {
         for (const [name,value] of first.searchParams) url.searchParams.set(name,value);
       }
     }
-    commit(events,w => { (w.github ??= {})[account.label] = {lastModified,pollIntervalSec:interval}; });
+    commit([...events.values()],w => {
+      (w.github ??= {})[account.label] = {lastModified,pollIntervalSec:interval,threads};
+    });
     return delayFor(interval);
   }
   return async (commit,stats) => {

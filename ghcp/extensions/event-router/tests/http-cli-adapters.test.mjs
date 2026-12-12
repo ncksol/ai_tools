@@ -135,25 +135,28 @@ test('GitHub seeds silently, rolls back a failed page, and reschedules an authen
   const {ctx,commit,events} = fixture(), {requests,replies} = fetchQueue(ctx);
   const [account] = ctx.config.adapters.github.accounts;
   ctx.deps.env[account.tokenEnv] = 'fixture-from-env';
-  const run = accountPoll(ctx,account), stats = {}, item = notification();
-  replies.push(response([item],200,{'last-modified':oldModified,'x-poll-interval':'15'}));
+  const run = accountPoll(ctx,account), stats = {};
+  const seeded = notification('2026-12-10T09:00:00Z'), arrived = {...notification(),id:'52'};
+  replies.push(response([seeded],200,{'last-modified':oldModified,'x-poll-interval':'15'}));
   assert.equal(await run(commit,stats),60000);
   assert.equal(events().length,0);
+  const baseline = structuredClone(ctx.state.watermarks.github.primary);
   const next = '</notifications?page=2>; rel="next"';
   const headers = {'last-modified':newModified,link:next,'x-poll-interval':'90'};
-  replies.push(response([],200,headers),response({},503));
+  replies.push(response([arrived],200,headers),response({},503));
   await assert.rejects(run(commit,stats),error => error.tag === 'http-503' && error.waitMs === 90000);
-  assert.equal(ctx.state.watermarks.github.primary.lastModified,oldModified);
+  assert.deepEqual(ctx.state.watermarks.github.primary,baseline);
   assert.equal(events().length,0);
-  replies.push(response([],200,headers),response([item]));
+  replies.push(response([seeded],200,headers),response([arrived]));
   assert.equal(await run(commit,stats),90000);
-  assert.equal(events()[0].eventKey,`github:primary:51:${item.updated_at}`);
-  assert.deepEqual({...events()[0].ref},{repo:'sample/repo',type:'PullRequest',reason:'mention',number:3,threadId:'51'});
+  assert.deepEqual(events().map(e => e.eventKey),[`github:primary:52:${arrived.updated_at}`]);
+  assert.deepEqual({...events()[0].ref},{repo:'sample/repo',type:'PullRequest',reason:'mention',number:3,threadId:'52'});
   assert.equal(Object.hasOwn(events()[0],'title'),false);
   replies.push(response(null,304,{'x-poll-interval':'120'}));
   assert.equal(await run(commit,stats),120000);
   assert.equal(stats.lastHttpStatus,304);
-  assert.deepEqual(ctx.state.watermarks.github.primary,{lastModified:newModified,pollIntervalSec:120});
+  assert.deepEqual(ctx.state.watermarks.github.primary,
+    {lastModified:newModified,pollIntervalSec:120,threads:{51:seeded.updated_at,52:arrived.updated_at}});
   assert.equal(events().length,1);
   assert.equal(requests[0].url.href,'https://api.github.com/notifications?participating=true&per_page=50');
   assert.equal(requests[2].url.searchParams.get('participating'),'true');
@@ -161,6 +164,45 @@ test('GitHub seeds silently, rolls back a failed page, and reschedules an authen
   assert.deepEqual(requests.map(r => r.headers.get('if-modified-since')),[null,oldModified,null,oldModified,null,newModified]);
   assert.equal(requests.at(-1).headers.get('authorization'),'Bearer fixture-from-env');
   assert.ok(requests.every(r => r.method === 'GET' && !r.url.searchParams.has('all')));
+});
+
+test('GitHub tracks unread threads independently of dedupe-ring eviction',async () => {
+  const {ctx,commit,events} = fixture(), {replies} = fetchQueue(ctx);
+  const [account] = ctx.config.adapters.github.accounts;
+  ctx.config.limits.dedupeCapacity = 1;
+  ctx.deps.env[account.tokenEnv] = 'fixture-from-env';
+  const item = notification(), run = accountPoll(ctx,account);
+  replies.push(response([]),response([item]));
+  await run(commit,{}); await run(commit,{});
+  assert.equal(events().length,1);
+  commit({source:'webhook',kind:'trigger',eventKey:'webhook:evict',occurredAt:stamp,ref:{}});
+  assert.deepEqual(ctx.state.dedupe.keys,['webhook:evict']);
+  replies.push(response([item]));
+  await run(commit,{});
+  assert.equal(events().filter(e => e.source === 'github').length,1);
+  replies.push(response([]));
+  await run(commit,{});
+  assert.deepEqual(ctx.state.watermarks.github.primary.threads,{});
+  replies.push(response([item]));
+  await run(commit,{});
+  assert.equal(events().filter(e => e.source === 'github').length,2);
+});
+
+test('GitHub silently rebuilds a legacy cursor without an unread snapshot',async () => {
+  const {ctx,commit,events} = fixture(), {requests,replies} = fetchQueue(ctx);
+  const [account] = ctx.config.adapters.github.accounts;
+  ctx.deps.env[account.tokenEnv] = 'fixture-from-env';
+  ctx.state.watermarks.github = {primary:{lastModified:oldModified,pollIntervalSec:60}};
+  const run = accountPoll(ctx,account);
+  replies.push(response([notification()],200,{'last-modified':newModified}));
+  await run(commit,{});
+  assert.equal(events().length,0);
+  assert.equal(requests[0].headers.get('if-modified-since'),null);
+  assert.deepEqual(ctx.state.watermarks.github.primary.threads,{51:stamp});
+  replies.push(response([notification('2026-12-10T10:01:00Z')]));
+  await run(commit,{});
+  assert.deepEqual(events().map(e => e.eventKey),['github:primary:51:2026-12-10T10:01:00Z']);
+  assert.equal(requests[1].headers.get('if-modified-since'),newModified);
 });
 
 test('GitHub does not send authorization to an out-of-scope next page or refetch a cycle',async () => {
