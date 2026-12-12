@@ -107,6 +107,15 @@ test('the shared bind refuses an open fallback folder and a path outside files',
   assert.equal(closeSocket(b.server,p,b.identity),'socket-path-occupied');assert.equal(fs.readFileSync(p,'utf8'),'not ours');
 });
 
+test('a failed chmod after listen closes the owned listener and removes the socket, so a retry binds',async t=>{
+  const d=fs.realpathSync(fs.mkdtempSync('/tmp/er-')),files=path.join(d,'files'),p=path.join(files,'s');t.after(()=>fs.rmSync(d,{recursive:true,force:true}));
+  fs.mkdirSync(files,{mode:0o700});
+  const m=t.mock.method(fs,'chmodSync',()=>{throw Object.assign(Error('EPERM'),{code:'EPERM'});});
+  await assert.rejects(bindSocket({path:p,files,home:d}),e=>e.code==='EPERM');m.mock.restore();
+  assert.equal(fs.lstatSync(p,{throwIfNoEntry:false}),undefined);
+  const b=await bindSocket({path:p,files,home:d});assert.equal(fs.statSync(p).mode&0o777,0o600);assert.equal(closeSocket(b.server,p,b.identity),null);
+});
+
 // WorkIQ calendar feed, shaped on the Probe P5 contract: call_function with a Graph-relative functionUrl.
 const wFeed={name:'calendar',toolName:'call_function',scope:'calendar',route:'/me/calendarView/delta',arguments:{},deltaLinkArg:'functionUrl',nextLinkArg:'functionUrl'};
 const G='https://graph.microsoft.com/v1.0/me/calendarView/delta',page=x=>({content:[{type:'text',text:JSON.stringify(x)}]});
@@ -214,13 +223,45 @@ test('WorkIQ requires affirmative idle before discovery and before every page; b
     const f=calendar({deps:{metadata:{...idleMeta,activity}}});assert.equal(await f.go(),30000);assert.deepEqual(f.ops,[]);assert.equal(f.s.lastSkip,'idle-unknown');
   }
   await assert.rejects(calendar({deps:{metadata:{isProcessing:idleMeta.isProcessing}}}).go(),e=>e.tag==='metadata-unavailable'&&e.permanent);
-  let n=0;const metadata={...idleMeta,isProcessing:async()=>({processing:++n>2})},state=cursor(G+'?$deltatoken=d1');
+  let n=0;const metadata={...idleMeta,isProcessing:async()=>({processing:++n>3})},state=cursor(G+'?$deltatoken=d1');
   const p1=page({value:[{id:'a',changeKey:'1'}],'@odata.nextLink':G+'?$skiptoken=p2'});
   const f=calendar({state,deps:{metadata},replies:[p1,p1,page({value:[],'@odata.deltaLink':G+'?$deltatoken=d2'})]});
   assert.equal(await f.go(),30000);assert.equal(f.s.lastSkip,'busy');assert.deepEqual(f.ops,['list','listTools','callTool']);
   assert.equal(f.events.length,0);assert.equal(state.watermarks.workiqDelta.calendar.deltaLink,G+'?$deltatoken=d1');
   n=-10;await f.go();assert.equal(f.s.lastSkip,null);assert.equal(f.urls()[1],'/me/calendarView/delta?$deltatoken=d1');
   assert.equal(f.events.length,1);assert.equal(state.watermarks.workiqDelta.calendar.deltaLink,G+'?$deltatoken=d2');
+});
+test('WorkIQ rechecks idle between mcp.list and mcp.listTools; deferred discovery runs again next round',async()=>{
+  let n=0;const metadata={...idleMeta,isProcessing:async()=>({processing:++n===2})};
+  const f=calendar({deps:{metadata},replies:[page({value:[],'@odata.deltaLink':G+'?$deltatoken=d1'})]});
+  assert.equal(await f.go(),30000);assert.deepEqual(f.ops,['list']);assert.equal(f.s.lastSkip,'busy');
+  await f.go();assert.deepEqual(f.ops,['list','list','listTools','callTool']);assert.equal(f.s.lastSkip,null);
+});
+test('WorkIQ treats HTTP 401/403 and error-only structuredContent as permanent needs-permission, never reading items',async()=>{
+  const perm=e=>e.tag==='needs-permission'&&e.permanent===true;
+  for(const r of [{isError:true,content:[],structuredContent:{error:{code:'ErrorAccessDenied',message:'Access is denied.'}}},
+    {isError:true,content:[],structuredContent:{result:{response:{status:403,body:'{"error":{"code":"Forbidden"}}'}}}},
+    {isError:true,content:[],structuredContent:{error:{innerError:{code:'RequestTimeout'}}}},
+    {result:{isError:true,content:[],structuredContent:{statusCode:401}}},
+    {isError:true,content:[{type:'text',text:'HTTP 403 Forbidden'}]},
+    {isError:true,content:[{type:'text',text:JSON.stringify({error:{status:'403'}})}]}])
+    await assert.rejects(calendar({replies:[r]}).go(),perm,JSON.stringify(r));
+  // Retryable: a server error, and an error reply whose only 403/denied text sits in Graph items.
+  for(const r of [{isError:true,content:[],structuredContent:{error:{code:'ServiceUnavailable',status:503}}},
+    {isError:true,content:[],structuredContent:{value:[{id:'a',subject:'HTTP 403 access denied, timed out'}]}},
+    {isError:true,content:[{type:'text',text:JSON.stringify({value:[{id:'a',subject:'Forbidden: permission'}]})}]}])
+    await assert.rejects(calendar({replies:[r]}).go(),e=>e.tag==='mcp-error'&&!e.permanent,JSON.stringify(r));
+  const f=calendar({state:cursor(G+'?$deltatoken=d1'),replies:[page({value:[{id:'a',changeKey:'1',subject:'Access denied 403 timed out'}],'@odata.deltaLink':G+'?$deltatoken=d2'})]});
+  await f.go();assert.equal(f.events.length,1);assert.ok(!JSON.stringify(f.events).includes('denied'));
+  assert.equal(f.state.watermarks.workiqDelta.calendar.deltaLink,G+'?$deltatoken=d2');
+  for(const op of ['list','listTools','callTool']){
+    for(const e of [Object.assign(Error('x'),{status:403}),Object.assign(Error('x'),{statusCode:401}),Object.assign(Error('x'),{code:403}),
+      Object.assign(Error('x'),{code:'401'}),Object.assign(Error('x'),{response:{status:403}}),Error('HTTP 403'),Error('HTTP/1.1 401'),
+      Object.assign(Error('x'),{data:{error:{code:'Forbidden'}}})])
+      assert.ok(perm(classify(e,op)),op+': '+e.message+' '+JSON.stringify(e));
+    for(const e of [Object.assign(Error('x'),{status:500}),Object.assign(Error('Service unavailable'),{statusCode:503})])assert.ok(!classify(e,op).permanent,op);
+  }
+  await assert.rejects(calendar({mcp:{listTools:async()=>{throw Object.assign(Error('x'),{status:403});}}}).go(),perm);
 });
 test('WorkIQ keeps its cursor on an off-route terminal deltaLink or an item without an id',async()=>{
   const state=cursor(G+'?$deltatoken=d1');
@@ -269,6 +310,25 @@ test('extension registry wires all six adapters; runtime starts enabled ones and
   await startRuntime({url:pathToFileURL(path.join(owner2,'extensions/event-router/extension.mjs')),registry:{socket:fake('socket')},processRef:bare,
     join:async()=>({sessionId:id2,workspacePath:owner2,on:()=>()=>{},rpc:{metadata},log(){}})});
   assert.doesNotThrow(()=>bare.emit('SIGTERM'));assert.equal(stopped.at(-1),'socket');
+});
+
+test('the socket status always has path and listening, also when the adapter is off, refused, not built or failing',async t=>{
+  const d=dir(t),metadata={isProcessing:async()=>({processing:false}),activity:async()=>({hasActiveWork:false,needsCompute:false})},runs=[];
+  async function run(adapters,registry){const id=randomUUID(),owner=path.join(d,id),files=path.join(owner,'files');fs.mkdirSync(files,{recursive:true,mode:0o700});
+    fs.writeFileSync(path.join(files,'router-config.json'),JSON.stringify({schemaVersion:1,watcherSessionId:id,adapters}),{mode:0o600});
+    const r=await startRuntime({url:pathToFileURL(path.join(owner,'extensions/event-router/extension.mjs')),registry,processRef:new EventEmitter(),
+      join:async()=>({sessionId:id,workspacePath:owner,on:()=>()=>{},rpc:{metadata},log(){}})});runs.push(r);
+    await new Promise(ok=>setImmediate(ok));return {socket:r.status().socket,auto:socketPath(files,id,null,os.homedir())};}
+  try{
+  const off=await run({socket:{enabled:false}},{});assert.deepEqual(off.socket,{name:'unix-socket',state:'disabled',lastError:null,path:null,listening:false});
+  const bad=await run({socket:{enabled:true,path:null,maxLineBytes:0,maxEventsPerMinute:60}},{});
+  assert.deepEqual(bad.socket,{name:'unix-socket',state:'error',lastError:bad.socket.lastError,path:null,listening:false});assert.ok(bad.socket.lastError);
+  const missing=await run({},{});assert.deepEqual(missing.socket,{name:'unix-socket',state:'error',lastError:'not-built',path:missing.auto,listening:false});
+  const failing=await run({},{socket:()=>({start:()=>Promise.reject(fault('socket-in-use')),stop(){},status:()=>({name:'unix-socket',state:'ok'})})});
+  assert.deepEqual(failing.socket,{name:'unix-socket',state:'error',lastError:'socket-in-use',path:failing.auto,listening:false});
+  const seeding=await run({},{socket:()=>({start(){},stop(){},status:()=>null})});
+  assert.deepEqual(seeding.socket,{name:'unix-socket',state:'seeding',path:seeding.auto,listening:false});
+  }finally{for(const r of runs)r.stop();}
 });
 
 const sdkStub=`import {EventEmitter} from 'node:events';

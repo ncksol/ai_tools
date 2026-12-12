@@ -1,7 +1,7 @@
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {fileURLToPath} from 'node:url';
 import {installedPaths,loadConfig,requested} from './config.mjs';import {stateStore} from './state.mjs';
 import {createRouter} from './router.mjs';import {tools} from './tools.mjs';import {executor} from './exec.mjs';
-import {createReader} from './sqlite.mjs';import {redact} from './events.mjs';import {httpRead} from './http.mjs';
+import {createReader} from './sqlite.mjs';import {redact} from './events.mjs';import {httpRead} from './http.mjs';import {socketPath} from './socket.mjs';
 export const adapterNames={usernoted:'usernoted',copilotDataDb:'copilot-data-db',github:'github-notifications',ado:'ado-prs',workiqDelta:'workiq-delta',socket:'unix-socket'};
 export async function startRuntime({url,join,registry,processRef=process,makeReader=createReader,handleHosts=[]}){
   // Config is read before joining: the join call must name the environment variables the GitHub accounts use.
@@ -37,8 +37,10 @@ export async function startRuntime({url,join,registry,processRef=process,makeRea
   disposers.push(session.on('session.shutdown',stop));processRef.once('SIGTERM',sigterm);
   await router.init();if(closed)return stateRef;
   for(const [k,name] of Object.entries(adapterNames)){
+    // The socket entry always carries path and listening; path is null when the adapter is off or its block was refused.
+    const extra=k!=='socket'?{}:{path:!v.errors[k]&&c.adapters[k].enabled?socketPath(files,id,c.adapters[k].path,os.homedir()):null,listening:false};
     if(v.errors[k]||!c.adapters[k].enabled||!registry[k]){const e=v.errors[k]??(c.adapters[k].enabled?'not-built':null);
-      statusParts.push(()=>({name,state:e?'error':'disabled',lastError:e}));continue;}
+      statusParts.push(()=>({name,state:e?'error':'disabled',lastError:e,...extra}));continue;}
     let a=null,fail=0,err=null,failedAt=null,lastAlert=-Infinity;
     const start=()=>{if(closed)return;try{const x=a=registry[k](ctx);running.push(x);Promise.resolve(x.start()).catch(e=>{if(a===x)failed(e);});}catch(e){failed(e);}};
     // A failed adapter is stopped and restarted with backoff; the other adapters keep running.
@@ -47,7 +49,7 @@ export async function startRuntime({url,join,registry,processRef=process,makeRea
       if(now-failedAt>=1800000&&now-lastAlert>=21600000){lastAlert=now;try{ctx.emit({source:'router',kind:'adapter-error',eventKey:`router:${name}:${now}`,
         occurredAt:new Date(now).toISOString(),ref:{adapter:name,errorClass:String(err)}});}catch{}}
       const t=setTimeout(()=>{retries.delete(t);err=null;start();},Math.min(900000,5000*2**Math.min(8,fail++)));retries.add(t);}
-    statusParts.push(()=>err?{name,state:fail>=3?'degraded':'error',lastError:err}:a?.status()??{name,state:'seeding'});start();
+    statusParts.push(()=>err?{name,state:fail>=3?'degraded':'error',lastError:err,...extra}:a?.status()??{name,state:'seeding',...extra});start();
   }
   return stateRef;
   // Synchronous: the host allows about 5 s after SIGTERM, and shutdown must finish well inside 500 ms.

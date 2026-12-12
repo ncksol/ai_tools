@@ -17,13 +17,40 @@ const itemRef=id=>id.length<=512&&/^[A-Za-z0-9+/=_-]+$/.test(id)?id:part(id,128)
 // From the start of yesterday (UTC), so every local "today" is inside the window, through `days` days after today.
 export function calendarWindow(now,days){const start=Math.floor(now/dayMs)*dayMs-dayMs;
   return {day:new Date(now).toISOString().slice(0,10),startDateTime:new Date(start).toISOString(),endDateTime:new Date(start+(days+1)*dayMs).toISOString()};}
-// One rule for every MCP operation: a timeout (the local 30 s timer or one the SDK reports) or a permission or consent
-// error may be an approval prompt, so the feed stops for the process lifetime. Other failures are retried.
+const httpAuth=/\bHTTP(?:\/[\d.]+)?\s*40[13]\b|\bstatus(?:\s*code)?[\s:=]*40[13]\b|\b40[13]\s*(?:forbidden|unauthori[sz]ed)\b/i;
+const authStatus=v=>v===401||v===403||v==='401'||v==='403';
+// Error fields of a reply that carried no Graph page: only error-shaped keys and their wrappers are read, never `value`
+// items, and nothing read here is kept.
+const errorKeys=new Set(['error','errors','innerError','innererror','details','code','message','status','statusCode','reason']);
+const wrapKeys=new Set(['result','results','data','response','body','structuredContent']);
+function errorFields(v,out=[],depth=0,inError=false){
+  if(depth>6||v==null||out.length>=32)return out;
+  if(typeof v==='string'){if(inError)out.push(v.slice(0,512));else try{errorFields(JSON.parse(v),out,depth+1,false);}catch{}return out;}
+  if(typeof v==='number'){if(inError)out.push(v);return out;}
+  if(Array.isArray(v)){for(const x of v.slice(0,8))errorFields(x,out,depth+1,inError);return out;}
+  if(typeof v!=='object')return out;
+  for(const [k,x] of Object.entries(v))if(errorKeys.has(k))errorFields(x,out,depth+1,true);else if(wrapKeys.has(k))errorFields(x,out,depth+1,inError);
+  return out;
+}
+function verdict(signals,op){const text=signals.filter(x=>typeof x==='string');
+  if(op==='callTool'&&text.some(x=>expired.test(x)))return fault('delta-expired');
+  if(signals.some(x=>x===-32001||authStatus(x))||text.some(x=>timedOut.test(x)||denied.test(x)||httpAuth.test(x)))return fault('needs-permission',{permanent:true});
+  return null;}
+// One rule for every MCP operation: a timeout (the local 30 s timer or one the SDK reports), a permission or consent
+// error, or HTTP 401/403 may be an approval prompt, so the feed stops for the process lifetime. Other failures are retried.
 export function classify(e,op){
-  if(e?.tag)return e;const m=String(e?.message??e??''),code=e?.code;
-  if(op==='callTool'&&expired.test(m))return fault('delta-expired');
-  if(code===-32001||code==='ETIMEDOUT'||timedOut.test(m)||denied.test(m))return fault('needs-permission',{permanent:true});
-  return fault(op==='callTool'?'mcp-call-failed':'mcp-discovery-failed');
+  if(e?.tag)return e;
+  const signals=[String(e?.message??e??''),...[e?.code,e?.status,e?.statusCode,e?.response?.status,e?.data?.status,e?.data?.statusCode]
+    .filter(x=>typeof x==='string'||typeof x==='number'),...errorFields(e?.data)];
+  return verdict(signals,op)??fault(op==='callTool'?'mcp-call-failed':'mcp-discovery-failed');
+}
+// The same rule for a call_function reply that is not a Graph page, such as an isError reply with empty content.
+// JSON text is read only through its error fields, so item fields never match; plain text is an error message.
+export function classifyReply(r){
+  const text=replyText(r);let json=null;
+  if(typeof text==='string')try{json=JSON.parse(text);}catch{}
+  const body=json!==null&&typeof json==='object'?errorFields(json):typeof text==='string'?[text]:[];
+  return verdict([...body,...errorFields(r)],'callTool')??fault(!r||r.isError||r.result?.isError?'mcp-error':'not-a-graph-page');
 }
 export function feedPoll({config,state,deps,clock},f){
   const c=config.adapters.workiqDelta,T=deps.timers??globalThis,days=f.windowDays??7,mcp=deps.mcp,meta=deps.metadata;let admitted=false;
@@ -33,7 +60,7 @@ export function feedPoll({config,state,deps,clock},f){
       signal?.addEventListener('abort',cancel,{once:true});timer=T.setTimeout(()=>no(onTimeout()),ms);})])
       .finally(()=>{T.clearTimeout(timer);if(cancel)signal?.removeEventListener('abort',cancel);});}
   async function op(name,fn){try{return await timed(fn,callMs,()=>fault('needs-permission',{permanent:true}));}catch(e){throw classify(e,name);}}
-  // P5 passed from an idle session. Before discovery and before every page, require affirmative idle; anything else defers.
+  // P5 passed from an idle session. Before each discovery call and before every page, require affirmative idle; anything else defers.
   async function gate(){let p,a;
     try{[p,a]=await timed(()=>Promise.all([meta.isProcessing(),meta.activity()]),metaMs,()=>fault('metadata-timeout'));}
     catch(e){if(e.tag==='stopped')throw e;throw fault('idle-unknown',{defer:true});}
@@ -41,10 +68,7 @@ export function feedPoll({config,state,deps,clock},f){
     if(v.includes(true))throw fault('busy',{defer:true});if(!v.every(x=>x===false))throw fault('idle-unknown',{defer:true});}
   async function call(args){
     const r=await op('callTool',()=>mcp.callTool({serverName:c.serverName,toolName:P5.toolName,arguments:args}));
-    try{return graphPage(r);}
-    catch{const text=String(replyText(r)??'');if(expired.test(text))throw fault('delta-expired');
-      if(timedOut.test(text)||denied.test(text))throw fault('needs-permission',{permanent:true});
-      throw fault(!r||r.isError||r.result?.isError?'mcp-error':'not-a-graph-page');}
+    try{return graphPage(r);}catch{throw classifyReply(r);}
   }
   return async(commit,s)=>{
     s.scope='calendar';s.windowDays=days;
@@ -61,7 +85,7 @@ export function feedPoll({config,state,deps,clock},f){
       if(!admitted){await gate();
         const v=await op('list',()=>mcp.list()),server=(v?.servers??[]).find(x=>x?.name===c.serverName);
         if(!server||server.status!=='connected')throw fault('mcp-server-unavailable');
-        const t=await op('listTools',()=>mcp.listTools({serverName:c.serverName})),list=t?.tools??t;
+        await gate();const t=await op('listTools',()=>mcp.listTools({serverName:c.serverName})),list=t?.tools??t;
         if(!Array.isArray(list)||!list.some(x=>x?.name===P5.toolName))throw fault('unproven-tool',{permanent:true});
         admitted=true;}
       const old=state.watermarks.workiqDelta?.[f.name];

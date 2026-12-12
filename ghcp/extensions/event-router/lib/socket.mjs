@@ -24,8 +24,12 @@ export async function bindSocket({path:p,files,home,custom=null,onConnection,clo
   const server=net.createServer({allowHalfOpen:true,highWaterMark:16384},onConnection),mask=process.umask(0o177);
   try{await new Promise((ok,no)=>{server.once('error',no);server.listen(p,ok);});}
   finally{process.umask(mask);}
-  const identity=ownedSocket(p);if(!identity){server.close();throw fault('socket-missing');}
-  fs.chmodSync(p,0o600);return {server,identity};
+  let identity=null;
+  try{identity=ownedSocket(p);if(!identity)throw fault('socket-missing');fs.chmodSync(p,0o600);return {server,identity};}
+  catch(e){
+    // Leave no listener behind for a retry to collide with. Close removes the path by name, so only when it is still ours or gone.
+    if(identity)closeSocket(server,p,identity);else if(!fs.lstatSync(p,{throwIfNoEntry:false}))server.close();else server.unref();
+    throw e;}
 }
 // libuv unlinks pathname sockets on close. Never close-by-name over a replacement.
 export function closeSocket(server,p,identity){

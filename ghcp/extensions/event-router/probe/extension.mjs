@@ -8,7 +8,9 @@ import {promisify} from 'node:util';
 // Runtime probe: installed with `install.mjs --probe` as the session's extension.mjs. Results stay in the session's files directory.
 const exec=promisify(execFile),sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const root=path.dirname(fileURLToPath(import.meta.url));
-function timed(p,ms){let id;return Promise.race([p,new Promise((_,no)=>{id=setTimeout(()=>no(Error('timeout')),ms);})]).finally(()=>clearTimeout(id));}
+// Takes a thunk so an exhausted budget rejects before anything is dispatched.
+function timed(fn,ms){if(!(ms>0))return Promise.reject(Error('timeout'));let id;
+  return Promise.race([Promise.resolve().then(fn),new Promise((_,no)=>{id=setTimeout(()=>no(Error('timeout')),ms);})]).finally(()=>clearTimeout(id));}
 // Private probe I/O never follows a symlink: the directory and input must be ours (lstat/fstat), writes use O_NOFOLLOW/O_EXCL.
 const {O_RDONLY,O_WRONLY,O_CREAT,O_EXCL,O_APPEND,O_NOFOLLOW}=fs.constants,uid=process.getuid();
 export function privateDir(d){fs.mkdirSync(d,{recursive:true,mode:0o700});const s=fs.lstatSync(d);
@@ -33,16 +35,18 @@ export async function feedCheck(f,{serverName,callTool,idle,delta,now=Date.now})
   // With a route, links go back in Graph-relative form and must stay on that route.
   const local=a=>{if(!f.route)return a;const o={...a};
     for(const k of new Set([f.deltaLinkArg,f.nextLinkArg]))if(o[k]!==undefined)o[k]=graphRoute(o[k],f.route);return o;};
-  const go=cursor=>deltaRound(async a=>{await timed(idle(),left());
-    return graphPage(await timed(callTool({serverName,toolName:f.toolName,arguments:local(a)}),left()));
+  const go=cursor=>deltaRound(async a=>{await timed(idle,left());
+    return graphPage(await timed(()=>callTool({serverName,toolName:f.toolName,arguments:local(a)}),left()));
   },f.arguments,cursor,f.deltaLinkArg,f.nextLinkArg,{route:f.route||null});
   const first=await go(null),second=await go(first.link);
   return {seedPages:first.pages,resumePages:second.pages}; // no cursors or Graph items in evidence
 }
+// Resolves only when `pred` accepts the runtime's metadata answers.
+export async function idleCheck(meta,pred){const [p,a]=await meta();if(!pred(p,a))throw Error('not-idle');}
 async function probe(){
   const lib=name=>import(pathToFileURL(path.join(root,'lib',name)).href);
   const {loadSdk}=await lib('sdk.mjs'),{createSqliteReader}=await lib('guarded-sqlite.mjs');
-  const {deltaRound,graphPage,graphRoute,affirmativeIdle}=await lib('delta.mjs'),{socketPath,bindSocket,closeSocket}=await lib('socket.mjs');
+  const {deltaRound,graphPage,graphRoute,affirmativeIdle,sendIdle}=await lib('delta.mjs'),{socketPath,bindSocket,closeSocket}=await lib('socket.mjs');
   const owner=path.resolve(root,'../..'),dir=path.join(owner,'files');
   privateDir(dir);
   const out=path.join(dir,'event-router-probe.json'),input=path.join(dir,'event-router-probe-input.json');
@@ -51,7 +55,7 @@ async function probe(){
   const r={pid:process.pid,start:new Date().toISOString(),node:process.version,execPath:process.execPath,url:import.meta.url,
     sqliteCliPresent:fs.existsSync('/usr/bin/sqlite3'),...(inputError?{input:inputError}:{})};
   const save=()=>writePrivate(out,JSON.stringify(r));
-  async function check(name,fn,ms=30000){try{r[name]={ok:true,value:await timed(Promise.resolve().then(fn),ms)};}
+  async function check(name,fn,ms=30000){try{r[name]={ok:true,value:await timed(fn,ms)};}
     catch(e){r[name]={ok:false,code:errorClass(e),timeout:e.message==='timeout'};}save();}
   const req=c.requestEnv?[c.requestEnv]:[];
   if(req.some(k=>!/^[_A-Za-z][_A-Za-z0-9]*$/.test(k)))throw Error('invalid-env-name');
@@ -70,7 +74,8 @@ async function probe(){
     tick();setInterval(tick,100);
   });
   const rpc=session.rpc,meta=()=>Promise.all([rpc.metadata.isProcessing(),rpc.metadata.activity()]);
-  const idle=async()=>{const [p,a]=await meta();if(!affirmativeIdle(p,a))throw Error('not-idle');};
+  // WorkIQ pages need the strict rule; P4 delivery uses the router's own send rule, which accepts a runtime without needsCompute.
+  const idle=()=>idleCheck(meta,affirmativeIdle),deliveryIdle=()=>idleCheck(meta,sendIdle);
   await check('metadata',meta);
   await check('nodeSqlite',async()=>typeof (await import('node:sqlite')).DatabaseSync==='function');
   const nc=path.join(os.homedir(),'Library/Group Containers/group.com.apple.usernoted/db2/db');
@@ -116,7 +121,7 @@ async function probe(){
   // Select ONE provenance per reload; never send on a normal cron reactivation.
   if(['system','automation-event-router'].includes(c.testSource)&&c.probeNonce&&c.probeNonce!==c.lastNonce){
     await check('delivery',async()=>{
-      await sleep(5000);await idle();
+      await sleep(5000);await deliveryIdle();
       c.lastNonce=c.probeNonce;writePrivate(input,JSON.stringify(c));
       const i=r.events.length,at=Date.now();await session.send({prompt:'event-router probe: reply with the single word ok',mode:'enqueue',source:c.testSource});
       await sleep(30000);return {source:c.testSource,at,events:r.events.slice(i),after:await meta()};

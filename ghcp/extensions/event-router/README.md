@@ -39,8 +39,17 @@ A running watcher does not pick up a new install by itself. After each install o
 1. Copy `router-config.example.json` to a private file outside git and set its mode to `0600`. The router refuses a config that any other user can access.
 2. Replace the `<…>` markers. `watcherSessionId` is the watcher's ID. `excludedSessionIds` must list the watcher and the coordinator, so their own activity never wakes the watcher.
 3. Keep `dryRun: true` for the first run.
-4. GitHub accounts: leave `tokenEnv: null` (recommended). The router then asks `gh auth token` for each account, using `ghUser` to pick a non-default login. If you set `tokenEnv` to a variable name, the router asks for that variable when it joins the session. That needs your consent, and a refusal stops it loading.
+4. GitHub accounts: leave `tokenEnv: null` (recommended). The router then asks `gh auth token` for each account, using `ghUser` to pick a non-default login. If you set `tokenEnv` to a variable name, the router asks for that variable when it joins the session. That needs your consent, and a refusal stops it loading. The example has one account. For more, add one entry per `gh` login, each with a unique lowercase `label`:
+
+   ```json
+   "accounts": [
+     { "label": "primary", "tokenEnv": null, "ghUser": null },
+     { "label": "work", "tokenEnv": null, "ghUser": "<work-login>" }
+   ]
+   ```
+
 5. Azure DevOps: set `organization`, `tenantId` and `projects`, then `enabled: true`. It is off in the example because those values are local.
+6. WorkIQ: if the WorkIQ MCP server is installed and connected, set `workiqDelta.enabled: true`. It is off in the example so the config also works on machines without it.
 
 The installed copy reads `files/router-config.json` in its own session before it joins, and refuses to start adapters in any other session. If the file is missing or invalid, the `event_router_status` and `event_router_flush` tools still load, but no adapter starts. An error in one adapter's block disables only that adapter and shows in its status.
 
@@ -60,8 +69,8 @@ The installed copy reads `files/router-config.json` in its own session before it
 The runtime probe proved one WorkIQ feed: `call_function`, with the Graph URL in its `functionUrl` argument, on `/me/calendarView/delta`. It worked for both the first call and resumed calls, from an idle session, without a permission prompt. Only that feed is supported, exactly as in the example config: `toolName` `call_function`, `deltaLinkArg` and `nextLinkArg` both `functionUrl`, `route` `/me/calendarView/delta` and empty `arguments`. Any other shape stops with `unproven-feed` before any WorkIQ call, and a feed with any other `scope` stops with `unsupported-feed`.
 
 - The window runs from the start of yesterday (UTC) to `windowDays` days after today (default 7, at most 14). On a new UTC day the feed starts a fresh window. The first round of a window only stores the delta cursor; later rounds turn each changed or removed event into a trigger.
-- The feed polls every `pollSec` seconds (180 to 300). Before discovery and before each page the watcher must report idle: `processing`, `hasActiveWork` and `needsCompute` all `false`. Otherwise the round waits, status shows `lastSkip` `busy` or `idle-unknown`, and the cursor does not move. A runtime that does not report `needsCompute` never runs the feed.
-- A WorkIQ call (`mcp.list`, `mcp.listTools` or `call_function`) that does not answer in 30 seconds, or reports a timeout, permission or consent error, stops the feed until the next reload. It never retries a call that might be waiting for approval. Other connection errors are retried.
+- The feed polls every `pollSec` seconds (180 to 300). Before `mcp.list`, before `mcp.listTools` and before each page the watcher must report idle: `processing`, `hasActiveWork` and `needsCompute` all `false`. Otherwise the round waits, status shows `lastSkip` `busy` or `idle-unknown`, and the cursor does not move. A runtime that does not report `needsCompute` never runs the feed.
+- A WorkIQ call (`mcp.list`, `mcp.listTools` or `call_function`) that does not answer in 30 seconds, or reports a timeout, a permission or consent error, or HTTP 401 or 403, stops the feed until the next reload. This includes an error reply whose error is only in `structuredContent`. It never retries a call that might be waiting for approval. Other connection errors are retried.
 - A round with a link that leaves the route, or an item without an `id`, is retried later; the cursor does not move. `ref.itemId` is the Graph event id (up to 512 characters), so the watcher can read the event.
 - An expired delta token clears the stored cursor, and the next round starts a fresh window.
 - Inbox and Teams chat deltas are not supported, because the probe did not prove them. Silent mail and muted chats stay on the heartbeat.

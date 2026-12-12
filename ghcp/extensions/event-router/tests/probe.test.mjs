@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
-import {deltaRound,graphPage,graphRoute,affirmativeIdle} from '../lib/delta.mjs';
-import {privateDir,readPrivate,writePrivate,appendPrivate,errorClass,feedCheck} from '../probe/extension.mjs';
+import {deltaRound,graphPage,graphRoute,affirmativeIdle,sendIdle} from '../lib/delta.mjs';
+import {privateDir,readPrivate,writePrivate,appendPrivate,errorClass,feedCheck,idleCheck} from '../probe/extension.mjs';
 test('delta commits only a terminal cursor; even empty pages must be drained',async()=>{
   const seen=[];
   const read=async a=>{seen.push(a);
@@ -27,6 +27,16 @@ test('affirmative idle needs all three answers present and false',()=>{
   for(const [p,a] of [[{processing:false},{hasActiveWork:false}],[{processing:true},{hasActiveWork:false,needsCompute:false}],
     [{},{hasActiveWork:false,needsCompute:false}],[{processing:false},{hasActiveWork:false,needsCompute:true}],[null,null],[{processing:'false'},{hasActiveWork:0,needsCompute:false}]])
     assert.equal(affirmativeIdle(p,a),false,JSON.stringify([p,a]));
+});
+test('P4 delivery uses the router send rule: needsCompute, or hasActiveWork when needsCompute is omitted',async()=>{
+  for(const a of [{abortable:false,hasActiveWork:false},{hasActiveWork:true,needsCompute:false},{hasActiveWork:false,needsCompute:null}])
+    assert.equal(sendIdle({processing:false},a),true,JSON.stringify(a));
+  for(const [p,a] of [[{processing:false},{hasActiveWork:true}],[{processing:false},{hasActiveWork:false,needsCompute:true}],[{processing:true},{hasActiveWork:false}],
+    [{processing:false},{}],[{processing:false},{hasActiveWork:'false'}],[{},{hasActiveWork:false}],[null,null]])
+    assert.equal(sendIdle(p,a),false,JSON.stringify([p,a]));
+  const omitted=async()=>[{processing:false},{abortable:false,hasActiveWork:false}];
+  await idleCheck(omitted,sendIdle);await assert.rejects(idleCheck(omitted,affirmativeIdle),/not-idle/);
+  await assert.rejects(idleCheck(async()=>[{processing:false},{hasActiveWork:true}],sendIdle),/not-idle/);
 });
 function tmp(t){const d=fs.mkdtempSync(path.join(os.tmpdir(),'erp-'));t.after(()=>fs.rmSync(d,{recursive:true,force:true}));return d;}
 test('probe I/O never follows a symlink and keeps its files private',t=>{
@@ -64,6 +74,13 @@ test('probe feed check: approval must be exactly true, and idle is checked befor
   assert.deepEqual(ok.log,['idle',f.arguments.functionUrl,'idle',route+'?$skiptoken=p2','idle',route+'?$deltatoken=d1']);
   const busy=run({...f,operatorConfirmedReadOnly:true},async i=>{if(i===3)throw Error('not-idle');});
   await assert.rejects(busy.done,/not-idle/);assert.equal(busy.log.filter(x=>x!=='idle').length,2);
+});
+test('probe feed check never dispatches a page call once the 30 s budget is spent',async()=>{
+  const route='/me/calendarView/delta';let t=0,calls=0;
+  const f={name:'calendar',toolName:'call_function',route,arguments:{functionUrl:route+'?startDateTime=a&endDateTime=b'},deltaLinkArg:'functionUrl',nextLinkArg:'functionUrl',operatorConfirmedReadOnly:true};
+  await assert.rejects(feedCheck(f,{serverName:'workiq',delta:{deltaRound,graphPage,graphRoute},now:()=>t,
+    idle:async()=>{t=30000;},callTool:async()=>{calls++;return {structuredContent:{value:[],'@odata.deltaLink':'https://graph.microsoft.com/v1.0'+route+'?$deltatoken=d'}};}}),/timeout/);
+  assert.equal(calls,0);
 });
 test('graph pages are found inside the WorkIQ envelopes the probe saw',()=>{
   const page={value:[{id:'a'}],'@odata.deltaLink':'d'};

@@ -18,6 +18,8 @@ export async function deltaRound(read,args,cursor,deltaArg,nextArg,{maxPages=100
 }
 // Affirmative idle before any WorkIQ dispatch: both metadata answers present and false. Missing or malformed means busy.
 export const affirmativeIdle=(p,a)=>p?.processing===false&&a?.hasActiveWork===false&&a?.needsCompute===false;
+// The router's own send rule (and the probe's P4 delivery check): needsCompute, or hasActiveWork on a runtime without it.
+export const sendIdle=(p,a)=>p?.processing===false&&(a?.needsCompute??a?.hasActiveWork)===false;
 // WorkIQ's call_function takes a Graph-relative URL. Convert returned links to that form, as the probe did,
 // and refuse any continuation that leaves the seeded route.
 export function graphRoute(link,route){

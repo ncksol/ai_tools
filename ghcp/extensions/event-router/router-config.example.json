@@ -68,11 +68,6 @@
           "label": "primary",
           "tokenEnv": null,
           "ghUser": null
-        },
-        {
-          "label": "secondary",
-          "tokenEnv": null,
-          "ghUser": "<secondary-login>"
         }
       ],
       "minPollSec": 60,
@@ -90,7 +85,7 @@
       "selfHealMsalCache": true
     },
     "workiqDelta": {
-      "enabled": true,
+      "enabled": false,
       "serverName": "workiq",
       "feeds": [
         {
