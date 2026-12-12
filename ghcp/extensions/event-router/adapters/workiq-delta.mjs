@@ -33,7 +33,7 @@ function errorFields(v,out=[],depth=0,inError=false){
   return out;
 }
 function verdict(signals,op){const text=signals.filter(x=>typeof x==='string');
-  if(op==='callTool'&&text.some(x=>expired.test(x)))return fault('delta-expired');
+  if(op==='callTool'&&(signals.includes(410)||text.some(x=>expired.test(x))))return fault('delta-expired');
   if(signals.some(x=>x===-32001||authStatus(x))||text.some(x=>timedOut.test(x)||denied.test(x)||httpAuth.test(x)))return fault('needs-permission',{permanent:true});
   return null;}
 // One rule for every MCP operation: a timeout (the local 30 s timer or one the SDK reports), a permission or consent

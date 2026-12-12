@@ -669,11 +669,13 @@ Returns a JSON string:
       "lastRunAt": "...", "lastEventAt": "...", "nextRunAt": "...",
       "emitted": 12, "deduped": 3, "rejected": 0, "lastError": null }
   ],
-  "socket": { "path": "...", "listening": true },  // always present; path is null when the adapter is off or its block was refused
+  "socket": { "path": "...", "listening": true },
   "configWarnings": [],
   "recentDryRunPrompts": []
 }
 ```
+
+`socket` is `null` when no adapter starts: the config is missing or invalid, `enabled` is `false`, or the router refused to run. Otherwise it is always present. It has `listening: false` until the socket is serving, and `path: null` when the socket adapter is off or its block was refused.
 
 It never includes tokens, environment values or full config.
 

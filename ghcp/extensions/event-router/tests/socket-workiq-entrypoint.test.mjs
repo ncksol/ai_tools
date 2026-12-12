@@ -166,6 +166,21 @@ test('WorkIQ calendar reseeds on a new day and after an expired delta token',asy
   await f.go();assert.ok(f.urls()[2].startsWith('/me/calendarView/delta?startDateTime='));assert.equal(f.events.length,0);
   assert.equal(state.watermarks.workiqDelta.calendar.deltaLink,G+'?$deltatoken=again');
 });
+test('WorkIQ treats a numeric 410 error status as an expired cursor, never one inside Graph items',async()=>{
+  const state=cursor(G+'?$deltatoken=old');
+  const f=calendar({state,replies:[{isError:true,content:[{type:'text',text:JSON.stringify({error:{status:410,message:'Gone'}})}]},
+    page({value:[],'@odata.deltaLink':G+'?$deltatoken=fresh'})]});
+  await assert.rejects(f.go(),e=>e.tag==='delta-expired'&&!e.permanent);assert.equal(f.urls()[0],'/me/calendarView/delta?$deltatoken=old');
+  assert.equal(state.watermarks.workiqDelta.calendar,undefined);
+  await f.go();assert.ok(f.urls()[1].startsWith('/me/calendarView/delta?startDateTime='));
+  assert.equal(state.watermarks.workiqDelta.calendar.deltaLink,G+'?$deltatoken=fresh');
+  await assert.rejects(calendar({replies:[{isError:true,content:[],structuredContent:{error:{code:'syncStateNotFound',statusCode:410}}}]}).go(),e=>e.tag==='delta-expired');
+  assert.equal(classify(Object.assign(Error('x'),{status:410}),'callTool').tag,'delta-expired');
+  assert.equal(classify(Object.assign(Error('x'),{status:410}),'listTools').tag,'mcp-discovery-failed');
+  const items=cursor(G+'?$deltatoken=keep');
+  await assert.rejects(calendar({state:items,replies:[{isError:true,content:[],structuredContent:{value:[{id:'a',status:410,importance:410}]}}]}).go(),e=>e.tag==='mcp-error');
+  assert.equal(items.watermarks.workiqDelta.calendar.deltaLink,G+'?$deltatoken=keep');
+});
 test('WorkIQ calendar disables itself on a permission error, a 30 s timeout or shutdown',async()=>{
   await assert.rejects(calendar({replies:[{isError:true,content:[{type:'text',text:'Access denied by policy: approval required'}]}]}).go(),
     e=>e.tag==='needs-permission'&&e.permanent===true);
