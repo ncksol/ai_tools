@@ -31,6 +31,9 @@ export function validate(input,id){
     for(const k of ['delivery','schedule','limits','debounce'])c[k]=merge(defaults[k],input[k]===undefined?{}:input[k],k);
     expect([c.enabled,c.dryRun,c.includeTitles,c.delivery.userAcceptedDefaultSource].every(bool),'boolean');
     expect(c.watcherSessionId===null||uuid.test(c.watcherSessionId),'watcherSessionId');expect(ids(c.excludedSessionIds),'excludedSessionIds');
+    // UUIDs match case-insensitively, so compare only canonical lowercase spellings.
+    if(c.watcherSessionId)c.watcherSessionId=c.watcherSessionId.toLowerCase();c.excludedSessionIds=[...new Set(c.excludedSessionIds.map(x=>x.toLowerCase()))];
+    const me=typeof id==='string'?id.toLowerCase():id;
     expect(['system','automation-event-router'].includes(c.delivery.source)||(c.delivery.source==='default'&&c.delivery.userAcceptedDefaultSource),'delivery.source');
     const s=c.schedule;
     if(s.timezone!==null){expect(text(s.timezone),'timezone');new Intl.DateTimeFormat('en',{timeZone:s.timezone});}
@@ -47,7 +50,7 @@ export function validate(input,id){
       if('dbPath'in a){a.dbPath=abs(a.dbPath);expect(int(a.safetyPollSec,1,86400),'safetyPollSec');}
       if(k==='usernoted')expect(obj(a.bundleIds)&&Object.entries(a.bundleIds).every(([b,v])=>/^[\w.-]+$/.test(b)&&/^[a-z]+$/.test(v)),'bundleIds');
       if(k==='copilotDataDb'){expect(names(a.activityTypes)&&a.activityTypes.every(x=>/^\w+$/.test(x))&&bool(a.emitInterrupted),'activityTypes');
-        expect(c.dryRun||(c.excludedSessionIds.includes(id)&&c.excludedSessionIds.some(x=>x!==id)),'exclusions-required');}
+        expect(c.dryRun||(c.excludedSessionIds.includes(me)&&c.excludedSessionIds.some(x=>x!==me)),'exclusions-required');}
       if(k==='github'){expect(int(a.minPollSec,1,86400)&&bool(a.participating)&&Array.isArray(a.accounts)&&a.accounts.length,'accounts');
         const seen=new Set();for(const x of a.accounts){expect(obj(x)&&text(x.label)&&/^[a-z0-9-]{1,32}$/.test(x.label)&&!Object.hasOwn(Object.prototype,x.label)&&!seen.has(x.label),'account-label');seen.add(x.label);
           expect(x.tokenEnv==null||(text(x.tokenEnv)&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(x.tokenEnv)),'tokenEnv');
@@ -55,7 +58,7 @@ export function validate(input,id){
       if(k==='ado')expect(text(a.organization)&&/^[\w-]+$/.test(a.organization)&&uuid.test(a.tenantId)&&names(a.projects)&&a.projects.length&&
         a.projects.every(x=>!/[\/\\?#]/.test(x)&&!['.','..'].includes(x))&&int(a.pollSec,1,86400)&&int(a.maxPrsPerProject,1,1000)&&bool(a.selfHealMsalCache),'ado-config');
       if(k==='workiqDelta')expect(text(a.serverName)&&int(a.pollSec,180,300)&&Array.isArray(a.feeds)&&a.feeds.length&&a.feeds.every(f=>obj(f)&&
-        [f.name,f.toolName,f.deltaLinkArg,f.nextLinkArg].every(text)&&obj(f.arguments)),'delta-config');
+        [f.name,f.toolName,f.deltaLinkArg,f.nextLinkArg].every(text)&&obj(f.arguments))&&new Set(a.feeds.map(f=>f.name)).size===a.feeds.length,'delta-config');
       if(k==='socket'){if(a.path!==null){a.path=abs(a.path);expect(Buffer.byteLength(a.path)<=103,'socket-path');}
         expect(int(a.maxLineBytes,1,65536)&&int(a.maxEventsPerMinute,1,6000),'socket-limits');}
     }catch(e){errors[k]=e.message;c.adapters[k]={...structuredClone(d),enabled:false};}

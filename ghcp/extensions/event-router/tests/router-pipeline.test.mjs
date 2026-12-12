@@ -2,7 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRouter} from '../lib/router.mjs';
 import {validate} from '../lib/config.mjs';
-import {emptyState} from '../lib/state.mjs';
+import {emptyState,stateStore} from '../lib/state.mjs';
+import {busyGate} from '../lib/busy-gate.mjs';
+import {poll,fault} from '../lib/poll.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {calendar} from '../lib/schedule.mjs';
 import {deadline} from '../lib/debounce.mjs';
 import {render} from '../lib/wake-prompt.mjs';
@@ -84,4 +90,68 @@ test('30-second watchdog keeps the batch; no user-attributed retry',async()=>{
   a.at(38000);timeOut();await delivering;assert.equal(a.r.status().queue.pendingSendFailed,1);
   const id=a.store.state.pending[0].batchId;a.at(40000);await a.r.pump();assert.ok(calls[1].prompt.includes(id));
   assert.deepEqual(calls.map(x=>x.source),['system','system']);
+});
+test('a seed baseline is on disk before later admissions, without a clean stop',async t=>{
+  const d=fs.mkdtempSync(path.join(os.tmpdir(),'router-'));
+  let broken=false;const store=stateStore(d,2000,()=>{if(broken)throw Error('disk');},()=>{}),c=validate({schemaVersion:1,schedule:{timezone:'UTC'}},'self').config;
+  const r=createRouter({config:c,id:'self',store,metadata:{isProcessing:async()=>({processing:false}),activity:async()=>({hasActiveWork:false})},
+    clock:()=>t0,timers:{setTimeout:()=>1,clearTimeout(){}},log(){},send:async()=>{}});t.after(()=>{broken=false;r.stop();fs.rmSync(d,{recursive:true,force:true});});
+  const row=n=>({source:'outlook',kind:'notification',eventKey:'outlook:'+n,occurredAt:new Date(t0).toISOString(),ref:{recId:n}});
+  broken=true;assert.throws(()=>r.emit([],w=>{w.usernoted={recId:4};}),/disk/);assert.deepEqual(store.state.watermarks,{});broken=false;
+  r.emit([],w=>{w.usernoted={recId:5};});assert.equal(r.emit([row(6)],w=>{w.usernoted={recId:6};}).accepted,1);
+  // A crash now skips the coalesced write: the restarted store must resume from the baseline and re-read row 6.
+  const after=stateStore(d,2000).state;assert.deepEqual(after.watermarks.usernoted,{recId:5});assert.equal(after.pending.length,0);
+});
+test('restored Copilot entries get the current isolation policy; UUIDs compare in canonical case',async()=>{
+  const me=randomUUID(),boss=randomUUID(),other=randomUUID(),cp=(sid,n)=>({source:'copilot-session',kind:'activity',eventKey:'copilot-session:activity:'+n,
+    occurredAt:new Date(t0).toISOString(),ref:{sessionId:sid}});
+  const a=rig({dryRun:true},undefined,{id:me});await a.r.init();assert.equal(a.r.emit([cp(boss,1),cp(other,2),ev('w')]).accepted,3);
+  assert.equal(a.r.emit(cp(me.toUpperCase(),3)).accepted,0);a.r.stop();
+  const b=rig({excludedSessionIds:[me.toUpperCase(),boss.toUpperCase()]},structuredClone(a.store.state),{id:me});
+  assert.deepEqual(b.store.state.pending.map(p=>p.event.ref.sessionId??p.event.source),[other,'webhook']);
+  assert.equal(b.r.emit(cp(boss.toUpperCase(),4)).accepted,0);const prompt=b.r.flush();assert.ok(prompt.includes(other)&&!prompt.includes(boss));
+  const live=rig({},structuredClone(a.store.state),{id:me});await live.r.init();live.at(8000);await live.r.pump();
+  assert.equal(live.calls.length,1);assert.ok(!live.calls[0].prompt.includes('copilot-session'));assert.equal(live.store.state.counters.isolationDropped,2);
+});
+test('every dispatch that may reach the runtime holds an hourly slot; over budget, retries wait',async()=>{
+  let timeOut,n=0;const calls=[],marks=[];const a=rig({limits:{maxWakesPerHour:2}},undefined,{timers:{setTimeout(f,ms){if(ms===30000)timeOut=f;return ++n;},clearTimeout(){}},
+    send(o){calls.push(o);return calls.length<3?new Promise(()=>{}):Promise.resolve();}});
+  a.store.checkpoint=async()=>{marks.push(a.store.state.wakes.recent.length);};
+  await a.r.init();a.r.emit(ev('lost'));
+  for(const at of [8000,40000]){a.at(at);const d=a.r.pump();await new Promise(r=>setImmediate(r));a.at(at+30000);timeOut();await d;}
+  assert.equal(calls.length,2);assert.deepEqual(marks,[1,2]);assert.equal(a.r.status().wakes.lastHour,2);
+  a.at(600000);await a.r.pump();assert.equal(calls.length,2);assert.equal(a.r.status().queue.pendingSendFailed,1);
+  a.at(3608001);await a.r.pump();assert.equal(calls.length,3);assert.equal(a.store.state.pending.length,0);assert.equal(a.r.status().wakes.lastHour,2);
+});
+test('a non-urgent batch that crosses the window end during dispatch checks is held',async()=>{
+  let cross=null;const end=Date.parse('2026-03-09T18:30:01Z')-t0,meta={isProcessing:async()=>{if(cross)cross();return {processing:false};},activity:async()=>({hasActiveWork:false})};
+  const a=rig({schedule:{timezone:'UTC',urgent:[{source:'webhook'}]}},undefined,{metadata:meta});await a.r.init();
+  a.at(end-21000);a.r.emit([ev('late'),{...ev('page'),urgent:true}]);a.at(end-2000);cross=()=>a.at(end);await a.r.pump();
+  assert.equal(a.calls.length,1);assert.match(a.calls[0].prompt,/"page"/);assert.doesNotMatch(a.calls[0].prompt,/"late"/);
+  assert.equal(a.r.status().queue.pendingOffHours,1);assert.equal(a.r.status().wakes.lastHour,1);
+  const b=rig({},undefined,{metadata:meta});cross=null;await b.r.init();b.at(end-21000);b.r.emit(ev('late'));b.at(end-2000);cross=()=>b.at(end);await b.r.pump();
+  assert.equal(b.calls.length,0);assert.equal(b.r.status().queue.pendingOffHours,1);assert.equal(b.r.status().wakes.lastHour,0);
+});
+test('event-derived busy stays latched until session.idle or the stuck-busy escape',async()=>{
+  let at=0;const g=busyGate({isProcessing:async()=>({processing:false}),activity:async()=>({hasActiveWork:false})},()=>at);
+  g.signal('user.message');at=5000;assert.equal(await g.check(),false);assert.equal(g.status().state,'busy');
+  at=900000;assert.equal(await g.check(),true);
+  g.signal('assistant.turn_start');at+=1000;g.signal('session.idle');at+=1000;assert.equal(await g.check(),true);assert.equal(g.status().state,'idle');
+});
+test('a Sunday window inside the spring-forward gap opens the following Sunday',()=>{
+  const cal=calendar({timezone:'America/New_York',workingDays:[7],start:'02:15',end:'02:30'});
+  assert.equal(new Date(cal.next(Date.parse('2026-03-01T08:00Z'))).toISOString(),'2026-03-15T06:15:00.000Z');
+});
+test('a watch failure still runs the safety poll; a permanent fault still raises its 30-minute alert',async()=>{
+  let now=t0,queue=[];const T={setTimeout(f,ms){const h={f,at:now+ms};queue.push(h);return h;},clearTimeout(h){queue=queue.filter(x=>x!==h);}};
+  const step=async ms=>{now+=ms;for(const h of queue.filter(x=>x.at<=now)){queue=queue.filter(x=>x!==h);await h.f();}};
+  const make=(events,run)=>poll('usernoted',{clock:()=>now,log(){},emit:x=>{events.push(x);return {accepted:1,duplicate:0,rejected:0};},
+    deps:{timers:T,watch(){throw Object.assign(Error('watch'),{code:'EMFILE'});}}},run,{period:60000,watchFile:path.join(os.tmpdir(),'db')});
+  let runs=0,broken=false;const events=[],p=make(events,async()=>{runs++;if(broken)throw fault('schema-changed',{permanent:true});});
+  p.start();await step(0);assert.equal(runs,1);assert.deepEqual([p.status().state,p.status().watch,p.status().watchError],['degraded','degraded','EMFILE']);
+  await step(60000);assert.equal(runs,2);broken=true;await step(60000);assert.equal(runs,3);assert.equal(p.status().state,'error');
+  await step(1799999);assert.equal(events.length,0);await step(1);assert.equal(runs,3);
+  assert.deepEqual(events.map(e=>[e.kind,e.ref.adapter,e.ref.errorClass]),[['adapter-error','usernoted','schema-changed']]);
+  const quiet=[],q=make(quiet,async()=>{throw fault('schema-changed',{permanent:true});});q.start();await step(0);q.stop();await step(1800000);
+  assert.equal(quiet.length,0);assert.equal(queue.length,0);
 });
