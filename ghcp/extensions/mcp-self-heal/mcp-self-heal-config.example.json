@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "keepalive": {
+    "enabled": true,
+    "servers": ["workiq"],
+    "intervalMinutes": 45,
+    "timeoutMs": 12000,
+    "pollIntervalMs": 500,
+    "busyRetryMs": 60000,
+    "schedule": {
+      "workingDays": [1, 2, 3, 4, 5],
+      "start": "08:30",
+      "end": "18:30",
+      "timezone": null
+    }
+  }
+}

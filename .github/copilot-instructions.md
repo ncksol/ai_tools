@@ -20,7 +20,7 @@ Current contents:
 **Extensions:**
 
 - `event-router` — a zero-dependency Node 24 ESM session extension, copy-installed into one watcher session by `scripts/install.mjs`. It reads Notification Center, Copilot activity, GitHub notifications, Azure DevOps PRs, an optional WorkIQ calendar delta (calendar only: Probe P5 proved no other feed) and a private Unix socket, then wakes the watcher with metadata-only prompts. It never writes to those sources or edits automations; its private config and state stay in the session's `files/` folder and never in git. Runbook: `ghcp/extensions/event-router/README.md`.
-- `mcp-self-heal` — a zero-dependency Node ESM session extension that registers the `mcp_reload` tool to invoke `session.rpc.mcp.reload()`, letting long-lived sessions pick up refreshed HTTP MCP OAuth tokens without restarting. Copy-installed into one session (`--session <uuid>`) or user-wide (`--user`) by `scripts/install.mjs`. Runbook: `ghcp/extensions/mcp-self-heal/README.md`.
+- `mcp-self-heal` — a zero-dependency Node ESM session extension that registers `mcp_reload` (targeted `restartServer` or fallback `reload`, bounded async reconnect polling, `oauth.probe` + `authenticationStateChanged` latch recovery, structured status output) and an optional zero-LLM-token idle keepalive timer. Copy-installed into one session (`--session <uuid>`) or user-wide (`--user`) by `scripts/install.mjs`, with optional `--config`. Runbook: `ghcp/extensions/mcp-self-heal/README.md`.
 
 **Skills:**
 

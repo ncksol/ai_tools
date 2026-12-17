@@ -58,7 +58,7 @@ Session extensions run as code inside a Copilot session. They are not marketplac
 | Extension | What it does | Install |
 |---|---|---|
 | [`event-router`](./ghcp/extensions/event-router/README.md) | Watches Notification Center, Copilot activity, GitHub notifications, Azure DevOps PRs, an optional WorkIQ calendar delta and a local socket, and wakes one background watcher session when new work arrives. Read-only; the watcher checks each item at its source before acting. | `node ghcp/extensions/event-router/scripts/install.mjs --session <watcher id> --config <private config>`, then reload extensions in the watcher. |
-| [`mcp-self-heal`](./ghcp/extensions/mcp-self-heal/README.md) | Exposes `mcp_reload` to call `session.rpc.mcp.reload()`, reconnecting MCP servers in long-lived sessions so they pick up refreshed OAuth tokens without restarting the session. | `node ghcp/extensions/mcp-self-heal/scripts/install.mjs --session <session id>` (or `--user`), then reload extensions. |
+| [`mcp-self-heal`](./ghcp/extensions/mcp-self-heal/README.md) | Exposes `mcp_reload` for targeted MCP restart/reload with async OAuth settlement polling, latch recovery via `oauth.probe` + `authenticationStateChanged`, and an optional zero-LLM-token idle keepalive timer. | `node ghcp/extensions/mcp-self-heal/scripts/install.mjs --session <session id>` (or `--user`, with optional `--config`), then reload extensions. |
 
 ### Skills
 
