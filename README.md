@@ -53,11 +53,12 @@ copilot plugin install wintermute@wintermute
 
 ### Extensions
 
-Session extensions run as code inside one Copilot session. They are not marketplace plugins: each one has its own install script that copies it into a single session.
+Session extensions run as code inside a Copilot session. They are not marketplace plugins: each one has its own install script that copies it into a session (or, where supported, the user extensions folder).
 
 | Extension | What it does | Install |
 |---|---|---|
 | [`event-router`](./ghcp/extensions/event-router/README.md) | Watches Notification Center, Copilot activity, GitHub notifications, Azure DevOps PRs, an optional WorkIQ calendar delta and a local socket, and wakes one background watcher session when new work arrives. Read-only; the watcher checks each item at its source before acting. | `node ghcp/extensions/event-router/scripts/install.mjs --session <watcher id> --config <private config>`, then reload extensions in the watcher. |
+| [`mcp-self-heal`](./ghcp/extensions/mcp-self-heal/README.md) | Exposes `mcp_reload` to call `session.rpc.mcp.reload()`, reconnecting MCP servers in long-lived sessions so they pick up refreshed OAuth tokens without restarting the session. | `node ghcp/extensions/mcp-self-heal/scripts/install.mjs --session <session id>` (or `--user`), then reload extensions. |
 
 ### Skills
 
@@ -265,7 +266,8 @@ ai_tools/
 │       └── marketplace.json           ← makes this repo the `ai-tools` plugin marketplace
 └── ghcp/                              ← GitHub Copilot CLI artefacts
     ├── extensions/
-    │   └── event-router/              ← session extension, copy-installed into one watcher session
+    │   ├── event-router/              ← session extension, copy-installed into one watcher session
+    │   └── mcp-self-heal/             ← session extension exposing mcp_reload to refresh MCP OAuth tokens
     ├── skills/
     │   ├── strict-code-review/
     │   │   ├── SKILL.md
